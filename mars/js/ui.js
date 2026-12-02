@@ -637,8 +637,31 @@ function renderLtmBox(){
    ⚙ 家长设置
    ============================================================================ */
 
+function renderSeedCatalog(){
+  const catalog=SeedCatalog.current(state),list=document.getElementById("seedCatalogList");
+  list.innerHTML="";
+  for(const item of catalog.items){
+    const card=document.createElement("article");card.className="seedConfigCard";
+    const heading=document.createElement("h4");heading.textContent=item.name;
+    const price=document.createElement("p");price.className="seedPrice";
+    price.textContent="买价 "+item.price+" · 平均净收益 "+Number(SeedCatalog.expectedNet(item).toFixed(2));
+    const outcomes=document.createElement("ul");
+    for(const outcome of item.outcomes){
+      const row=document.createElement("li"),probability=outcome.weight/catalog.diceSides*100;
+      let text=outcome.label+"："+outcome.payout;
+      if(item.id==="money_tree")text="掉钱 "+outcome.moneyDrop+"＋卖树 "+outcome.treeSale+"＝"+outcome.payout;
+      if(outcome.repairCost)text+="，修盆扣 "+outcome.repairCost;
+      row.textContent=text+"（"+probability+"%）";outcomes.appendChild(row);
+    }
+    card.append(heading,price,outcomes);
+    if(item.note){const note=document.createElement("p");note.className="seedNote";note.textContent=item.note;card.appendChild(note);}
+    list.appendChild(card);
+  }
+}
+
 function openParentSettings(){
   pauseForModal();
+  renderSeedCatalog();
   renderParentTable();
   renderLtmBox();
   renderParentOxygen();
@@ -674,7 +697,7 @@ function refreshFromFamilyCloud(){
   else if(s.current){renderRound(true);}
   else{showStartScreen();el.startBtn.textContent=s.started?"继续学习":"开始学习";}
   renderOxygen();renderFarmStrip();renderSidebar();refreshHeaderStats();
-  renderParentTable();renderLtmBox();
+  renderParentTable();renderLtmBox();renderSeedCatalog();
   if(parentOpen){pauseForModal();el.parentOverlay.classList.add("show");}
 }
 if(typeof CloudSync!=="undefined"){

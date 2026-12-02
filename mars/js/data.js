@@ -26,6 +26,57 @@ const CONFIG = {
   recheckGap: 2,            // 隔词复查要隔开几个别的任务
 };
 
+// 种子先存入家长后台，购买和种植入口尚未开放；不改变当前基础植物的奖励。
+const SeedCatalog = (()=>{
+  const defaults = {
+    schemaVersion: 1, purchaseEnabled: false, diceSides: 20,
+    items: [
+      {id:"chocolate_tree",name:"巧克力树",price:20,outcomes:[
+        {label:"收获",payout:10,weight:2},{label:"收获",payout:20,weight:4},
+        {label:"收获",payout:30,weight:6},{label:"收获",payout:40,weight:8}]},
+      {id:"happy_fruit",name:"开心果",price:40,outcomes:[
+        {label:"收获",payout:20,weight:2},{label:"收获",payout:40,weight:8},
+        {label:"收获",payout:60,weight:8},{label:"收获",payout:80,weight:2}]},
+      {id:"ginseng_doll",name:"人参娃娃",price:100,outcomes:[
+        {label:"逃跑",payout:0,weight:8},{label:"收获",payout:50,weight:4},
+        {label:"收获",payout:100,weight:4},{label:"收获",payout:150,weight:2},
+        {label:"收获",payout:300,weight:1},{label:"金根大奖",payout:1000,weight:1}]},
+      {id:"yaya_seed",name:"呀呀籽",price:60,outcomes:[
+        {label:"喷浆",payout:0,weight:4},{label:"唱跑调",payout:50,weight:4},
+        {label:"唱出歌",payout:100,weight:12}]},
+      {id:"money_tree",name:"摇钱树",price:80,outcomes:[
+        {label:"收获",payout:50,moneyDrop:30,treeSale:20,weight:4},
+        {label:"收获",payout:90,moneyDrop:70,treeSale:20,weight:10},
+        {label:"收获",payout:110,moneyDrop:90,treeSale:20,weight:4},
+        {label:"收获",payout:130,moneyDrop:110,treeSale:20,weight:2}],
+        note:"每轮只摇一次；掉钱与卖树合计为收获收入。"},
+      {id:"bomb_grass",name:"炸弹草",price:50,outcomes:[
+        {label:"安全卖出",payout:100,weight:15},
+        {label:"爆炸",payout:0,repairCost:60,weight:5}],
+        note:"只损坏自己的花盆。余额不足时如何修盆，待确定。"}
+    ]
+  };
+  const ids=defaults.items.map(item=>item.id);
+  const nonnegative=value=>Number.isSafeInteger(value)&&value>=0;
+  function valid(catalog){
+    return !!catalog && catalog.schemaVersion===1 && catalog.purchaseEnabled===false && catalog.diceSides===20 &&
+      Array.isArray(catalog.items) && catalog.items.length===ids.length &&
+      new Set(catalog.items.map(item=>item?.id)).size===ids.length &&
+      catalog.items.every(item=>item && ids.includes(item.id) && typeof item.name==="string" && item.name.length>0 && item.name.length<=30 &&
+        nonnegative(item.price) && (item.note===undefined || (typeof item.note==="string" && item.note.length<=200)) &&
+        Array.isArray(item.outcomes) && item.outcomes.length>0 && item.outcomes.length<=20 &&
+        item.outcomes.every(outcome=>outcome && typeof outcome.label==="string" && outcome.label.length>0 && outcome.label.length<=30 &&
+          nonnegative(outcome.payout) && nonnegative(outcome.repairCost??0) &&
+          Number.isSafeInteger(outcome.weight) && outcome.weight>0 && outcome.weight<=20 &&
+          (item.id!=="money_tree" || (nonnegative(outcome.moneyDrop) && nonnegative(outcome.treeSale) && outcome.moneyDrop+outcome.treeSale===outcome.payout))) &&
+        item.outcomes.reduce((sum,outcome)=>sum+outcome.weight,0)===20);
+  }
+  const copy=value=>JSON.parse(JSON.stringify(value));
+  function current(save){return copy(valid(save?.seedCatalog)?save.seedCatalog:defaults);}
+  function expectedNet(item){return item.outcomes.reduce((sum,outcome)=>sum+(outcome.payout-(outcome.repairCost||0))*outcome.weight,0)/20-item.price;}
+  return {current,valid,expectedNet};
+})();
+
 /* ============================================================================
    📖 默认词库
    格式：[英文, 中文, [音节]]
