@@ -26,10 +26,10 @@ const CONFIG = {
   recheckGap: 2,            // 隔词复查要隔开几个别的任务
 };
 
-// 种子先存入家长后台，购买和种植入口尚未开放；不改变当前基础植物的奖励。
+// 种子价格与20面骰子权重；已种下的作物保存当时配置，不随后续调价变化。
 const SeedCatalog = (()=>{
   const defaults = {
-    schemaVersion: 1, purchaseEnabled: false, diceSides: 20,
+    schemaVersion: 1, purchaseEnabled: true, diceSides: 20,
     items: [
       {id:"chocolate_tree",name:"巧克力树",price:20,outcomes:[
         {label:"收获",payout:10,weight:2},{label:"收获",payout:20,weight:4},
@@ -53,13 +53,13 @@ const SeedCatalog = (()=>{
       {id:"bomb_grass",name:"炸弹草",price:50,outcomes:[
         {label:"安全卖出",payout:100,weight:15},
         {label:"爆炸",payout:0,repairCost:60,weight:5}],
-        note:"只损坏自己的花盆。余额不足时如何修盆，待确定。"}
+        note:"种植时暂存60修盆备用金；安全收获退回，爆炸用于修复自己的花盆。"}
     ]
   };
   const ids=defaults.items.map(item=>item.id);
   const nonnegative=value=>Number.isSafeInteger(value)&&value>=0;
   function valid(catalog){
-    return !!catalog && catalog.schemaVersion===1 && catalog.purchaseEnabled===false && catalog.diceSides===20 &&
+    return !!catalog && catalog.schemaVersion===1 && typeof catalog.purchaseEnabled==="boolean" && catalog.diceSides===20 &&
       Array.isArray(catalog.items) && catalog.items.length===ids.length &&
       new Set(catalog.items.map(item=>item?.id)).size===ids.length &&
       catalog.items.every(item=>item && ids.includes(item.id) && typeof item.name==="string" && item.name.length>0 && item.name.length<=30 &&

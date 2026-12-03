@@ -3,7 +3,7 @@
    场景只读取学习状态，不写存档、不生成奖励。全部素材从本地加载。 */
 const World = (function(){
   const ROOT = "assets/mars/";
-  const ART_VERSION = "planters-20261124-2";
+  const ART_VERSION = "farm-20261203-1";
   const STAGES = {empty:0, sown:1, sprout:2, seedling:2, grown:2, ripe:3};
   const NAMES = ["空地", "播种", "小苗", "成熟"];
   let container, grid, field, ready=false, focus=-1;
@@ -49,11 +49,14 @@ const World = (function(){
     node.setAttribute("role","img");grid.appendChild(node);
     return {node,growth,status:null,animation:0};
   }
-  function stageArt(status){
+  function stageArt(status,seedId){
     if(status==="sown"){
       const seed=document.createElement("span");seed.className="seedArt";return seed;
     }
-    if((STAGES[status]||0)>=2) return image(ROOT+(status==="ripe"?"mature.png":"seedling.png"),"cropArt");
+    if((STAGES[status]||0)>=2){
+      if(seedId && ["chocolate_tree","happy_fruit","ginseng_doll","yaya_seed","money_tree","bomb_grass"].includes(seedId))return image(ROOT+"seeds/"+seedId+(status==="ripe"?"":"_sprout")+".svg","cropArt alienCropArt");
+      return image(ROOT+(status==="ripe"?"mature.png":"seedling.png"),"cropArt");
+    }
     return null;
   }
   function paint(i,status,animate=false){
@@ -64,11 +67,11 @@ const World = (function(){
     // 每次变更移除上一轮残留；旧动画计时器不能删掉新植株。
     const stamp=++plot.animation;
     const previous=plot.growth.lastElementChild;
-    const fresh=stageArt(status);
+    const fresh=stageArt(status,words[i]?.seedId);
     plot.growth.innerHTML="";
     if(animate && previous){previous.classList.add("cropLeaving");plot.growth.appendChild(previous);}
     if(fresh) plot.growth.appendChild(fresh);
-    plot.node.dataset.stage=status;plot.status=status;
+    plot.node.dataset.stage=status;plot.status=status;plot.seedId=words[i]?.seedId||null;
     plot.node.classList.remove("growing");
     if(animate){
       void plot.node.offsetWidth;plot.node.classList.add("growing");
@@ -93,7 +96,7 @@ const World = (function(){
     plots.forEach((p,i)=>{
       const status=statuses[i]||"empty";
       p.node.classList.toggle("unassigned",i>=statuses.length);
-      if(options.animatedIndex!==i && (p.status!==status || !p.node.getAttribute("aria-label")))paint(i,status);
+      if(options.animatedIndex!==i && (p.status!==status || p.seedId!==(words[i]?.seedId||null) || !p.node.getAttribute("aria-label")))paint(i,status);
       const level=STAGES[status]||0;
       p.node.setAttribute("aria-label",`种植床 ${i+1}${words[i]?.meaning?"，"+words[i].meaning:""}，${NAMES[level]}`);
     });

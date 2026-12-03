@@ -73,6 +73,8 @@ function coinsPerHarvest(){ return CONFIG.coinPerHarvest; }
      progress 3 → 🌾 成熟可收  （第三天掌握 / 或本来就会一天直达）      */
 function plotStatusFor(wordId){
   const w=state.wordBank[wordId];
+  const planted=state.farm?.plants?.[wordId];
+  if(w?.progress>=3 && planted?.harvested && planted.cycle===w.harvestCycle)return "empty";
   return !w || w.progress===0 ? "empty" : w.progress===1 ? "sown" : w.progress===2 ? "sprout" : "ripe";
 }
 

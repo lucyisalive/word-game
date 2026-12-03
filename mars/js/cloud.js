@@ -197,6 +197,32 @@ const CloudSync = (()=>{
       if(stamp===generation && dirty && !["conflict","storage-error"].includes(status.phase)){clearTimeout(saveTimer);saveTimer=setTimeout(()=>flush(),status.phase==="offline"?10000:800);}
     }
   }
+  async function farmAction(command){
+    if(!getPasscode())return Farm.localAction(command);
+    const fail=message=>({ok:false,message});
+    if(!ready || !ref || busy || ["conflict","connecting","storage-error"].includes(status.phase))return fail("请先在右上角完成同步，再操作种子");
+    if(dirty && !await flush())return fail("进度尚未同步，未扣钱，请联网后重试");
+    const target=ref,stamp=generation,base=revision,serial=change;
+    busy=true;emit("saving","正在保存种子操作…");
+    try{
+      const done=await db.runTransaction(async tx=>{
+        const snapshot=await tx.get(target),data=snapshot.exists?snapshot.data():null;
+        if((Number(data?.revision)||0)!==base)throw new Error("cloud-conflict");
+        const draft=clone(data.state),result=Farm.apply(draft,command);
+        if(!result.ok || result.repeated)return {result};
+        draft.updatedAt=Date.now();
+        const envelope={game:"duoduo-v3",state:draft,revision:base+1,updatedAt:Date.now(),writer:sessionId};
+        tx.set(target,envelope);return {result,envelope};
+      });
+      if(stamp!==generation || serial!==change)throw new Error("cloud-conflict");
+      if(done.envelope)await adopt(done.envelope,false);
+      emit("synced","种子操作已保存到云端。");return done.result;
+    }catch(error){
+      if(error.message==="cloud-conflict")emit("conflict","另一台设备有新记录，已保留两边存档，请先同步再操作种子。");
+      else failure(error,"保存种子操作");
+      return fail("操作未确认，请先同步核对。已保存的收获不会重复发放。");
+    }finally{busy=false;}
+  }
   async function connect(input,{startup=false,allowReplace=false}={}){
     const pass=String(input||"").trim();if(!pass){emit("local","请先输入原来的家庭码。");return false;}
     if(busy){emit("saving","正在保存当前进度，请稍候再连接。");return false;}
@@ -287,7 +313,7 @@ const CloudSync = (()=>{
     window.addEventListener("pagehide",()=>{if(dirty)flush();});
   }
   document.addEventListener("visibilitychange",()=>{if(!document.hidden)retry();});
-  return {start,connect,saved,flush,syncNow,getPasscode,passcodeToDocId,documentId,backupBundle,
+  return {start,connect,saved,flush,syncNow,farmAction,getPasscode,passcodeToDocId,documentId,backupBundle,
     onStatus(fn){statusHandler=fn;fn({...status});},onRemote(fn){remoteHandler=fn;},settled:()=>remoteQueue,localSaveFailed:error=>failure(error,"保存本机学习记录"),info:()=>({...status,dirty,revision})};
 })();
 

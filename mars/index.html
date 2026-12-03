@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>移民多多星</title>
-<link rel="stylesheet" href="style.css?v=seeds-20261202-1">
+<link rel="stylesheet" href="style.css?v=farm-20261203-1">
 </head>
 <body>
 
@@ -32,6 +32,7 @@
       <div id="world3d" aria-label="今天的单词种植田"></div>
       <div id="gradeLayer"></div>
       <div id="viewBtns" aria-label="田地视图">
+        <button id="seedShopBtn">种子仓库</button>
         <button data-view="normal" class="active" aria-pressed="true">全田</button>
         <button data-view="close" aria-pressed="false">看近些</button>
         <button id="journalBtn" title="查看本局记录" aria-expanded="false" aria-controls="sidebar">任务记录</button>
@@ -114,6 +115,31 @@
 </div>
 
 
+<div id="seedShopOverlay" class="modalOverlay" role="dialog" aria-modal="true" aria-labelledby="seedShopTitle">
+  <div class="modalPanel wide seedShopPanel">
+    <button class="modalCloseBtn" id="closeSeedShopBtn" aria-label="关闭种子仓库">×</button>
+    <h2 id="seedShopTitle">种子仓库</h2>
+    <p id="seedWallet" class="seedWallet"></p>
+    <p id="seedShopStatus" role="status"></p>
+    <div id="seedShopGrid"></div>
+    <section id="seedPlantSection" hidden>
+      <h3 id="seedPlantTitle"></h3>
+      <p class="subtle">选一个还没出苗的花盆。空田里的种子会在独立首测答对后出现；答错归零也保留种子。</p>
+      <div id="seedPlotChoices"></div>
+    </section>
+    <div id="seedHarvestHistory"></div>
+  </div>
+</div>
+<div id="seedResultOverlay" class="modalOverlay" role="dialog" aria-modal="true" aria-labelledby="seedResultTitle">
+  <div class="cardBox seedResultCard">
+    <h2 id="seedResultTitle"></h2>
+    <img id="seedResultArt" alt="">
+    <div id="seedDice" aria-label="本次骰子结果"></div>
+    <p id="seedResultText"></p>
+    <button class="marioBtn" id="closeSeedResultBtn">继续学习</button>
+  </div>
+</div>
+
 <!-- ===================== ⚙ 家长设置 ===================== -->
 <div id="parentOverlay" class="modalOverlay">
   <div class="modalPanel">
@@ -140,7 +166,7 @@
 
     <details class="parentSection" id="seedCatalogSection">
       <summary>种子配置（6种）</summary>
-      <p class="subtle">购买暂未开放。金额单位：多多钱；收获收入尚未扣除种子和修盆费用。</p>
+      <p class="subtle">购买与种植入口在田地右上角“种子仓库”。金额单位：多多钱；收获收入尚未扣除种子和修盆费用。</p>
       <div id="seedCatalogList"></div>
       <p class="seedCalculation">平均净收益＝按概率计算的收获收入－种子买价－平均修盆费。平均值不代表每次都能赚到。</p>
     </details>
@@ -203,6 +229,6 @@
 </div>
 
 <!-- 通过顶层启动器打开；直接打开文件时只提示正确启动方式。 -->
-<script src="boot.js?v=seeds-20261202-1"></script>
+<script src="boot.js?v=farm-20261203-1"></script>
 </body>
 </html>

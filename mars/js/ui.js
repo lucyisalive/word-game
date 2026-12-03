@@ -51,7 +51,7 @@ function playQuestionAudio(){
   const ready=()=>{
     if(stamp!==questionAudioId)return;
     questionAudioPending=false;
-    if(state.session.current!==task || isPaused || el.answerInput.disabled || document.hidden || el.parentOverlay.classList.contains("show"))return;
+    if(state.session.current!==task || isPaused || el.answerInput.disabled || document.hidden || el.parentOverlay.classList.contains("show") || seedModalOpen())return;
     startTimer();
   };
   try{speak(state.wordBank[task.wordId].word,ready);}catch(e){ready();}
@@ -125,7 +125,7 @@ function renderFarmStrip(anim){
   const statuses=s.plan.map(id=>plotStatusFor(id));
   const growId=anim && (anim.grow!=null?anim.grow:anim.sprout);
   const growIdx=growId!=null?s.plan.indexOf(growId):-1;
-  if(World.setWords)World.setWords(s.plan.map(id=>({meaning:state.wordBank[id]?.meaning||""})));
+  if(World.setWords)World.setWords(s.plan.map(id=>{const planting=state.farm?.plants?.[id];return {meaning:state.wordBank[id]?.meaning||"",seedId:planting && !planting.harvested?planting.seed.id:null};}));
   World.syncPlots(statuses,{animatedIndex:growIdx});
   if(growIdx>=0)World.grow(growIdx,statuses[growIdx]);
   const curId=s.current?s.current.wordId:null;
@@ -225,7 +225,7 @@ function renderRound(fromCloud=false){
   renderOxygen();
   renderFarmStrip();
   if(isOutOfOxygen()){showGameOver();return;}
-  if(fromCloud || document.hidden || el.parentOverlay.classList.contains("show")){pauseGame(!fromCloud);}
+  if(fromCloud || document.hidden || (el.parentOverlay.classList.contains("show") || seedModalOpen())){pauseGame(!fromCloud);}
   else{playQuestionAudio();}
 }
 
@@ -394,7 +394,7 @@ function armHarvest(wordId){
   el.growthBanner.className="harvest";el.growthBanner.innerHTML="";
   const label=document.createElement("span");label.textContent="🌾 成熟了！ ";
   const button=document.createElement("button");button.className="marioBtn small";
-  button.textContent=`收获 +${reward.coins} 多多钱`;button.addEventListener("click",collectHarvest);
+  button.textContent=reward.seed?`收获${reward.seed.name} · 掷骰子`:`收获 +${reward.coins} 多多钱`;button.addEventListener("click",collectHarvest);
   el.growthBanner.append(label,button);el.growthBanner.style.display="block";growthBannerStamp++;
 }
 function spawnCoinBurst(){
@@ -408,6 +408,8 @@ function spawnCoinBurst(){
 }
 function collectHarvest(){
   if(!awaitingHarvest) return;
+  const pending=(state.harvestRewards||[]).find(reward=>reward.key===harvestRewardKey && !reward.claimed);
+  if(pending?.seed){collectSeedHarvest(pending);return;}
   awaitingHarvest=false;setAnswerDisabled(true);const amount=claimHarvest(harvestRewardKey);harvestRewardKey=null;
   el.growthBanner.style.display="none";
   if(amount) showCoinFeedback(amount,"收获到账！");
@@ -459,7 +461,7 @@ el.parentOxygenBtn.addEventListener("click",()=>{
    ============================================================================ */
 document.addEventListener("keydown", (e)=>{
   if(e.key !== "Enter") return;
-  if(el.parentOverlay.classList.contains("show")) return;
+  if(el.parentOverlay.classList.contains("show") || seedModalOpen()) return;
   if(awaitingHarvest){ e.preventDefault(); collectHarvest(); }
 });
 
@@ -659,6 +661,89 @@ function renderSeedCatalog(){
   }
 }
 
+let selectedSeedId=null,farmBusy=false;
+const seedNode=id=>document.getElementById(id);
+function seedModalOpen(){return seedNode("seedShopOverlay").classList.contains("show") || seedNode("seedResultOverlay").classList.contains("show");}
+function seedImage(id){const img=document.createElement("img");img.src="assets/mars/seeds/"+id+".svg?v=farm-20261203-1";img.alt="";return img;}
+function renderSeedShop(){
+  const catalog=SeedCatalog.current(state),grid=seedNode("seedShopGrid");grid.innerHTML="";
+  seedNode("seedWallet").textContent="可用多多钱 "+state.base.coins;
+  for(const seed of catalog.items){
+    const card=document.createElement("article");card.className="seedShopCard";
+    const art=seedImage(seed.id),name=document.createElement("h3");name.textContent=seed.name;
+    const info=document.createElement("p"),payouts=seed.outcomes.map(row=>row.payout);
+    info.textContent="收获 "+Math.min(...payouts)+"～"+Math.max(...payouts)+" 多多钱";
+    const stock=state.farm?.inventory?.[seed.id]||0,owned=document.createElement("p");owned.className="seedStock";owned.textContent="库存 "+stock;
+    const buy=document.createElement("button");buy.className="marioBtn small";buy.textContent="购买 · "+seed.price;
+    buy.disabled=farmBusy || !catalog.purchaseEnabled || state.base.coins<seed.price;
+    buy.addEventListener("click",()=>performSeedAction({type:"buy",seedId:seed.id}));
+    const plant=document.createElement("button");plant.className="smallBtn";plant.textContent="选田种植";plant.disabled=farmBusy || !stock;
+    plant.addEventListener("click",()=>{selectedSeedId=seed.id;renderSeedShop();seedNode("seedPlantTitle").scrollIntoView?.({block:"nearest",behavior:"smooth"});});
+    const actions=document.createElement("div");actions.className="rowBtns";actions.append(buy,plant);
+    const odds=document.createElement("details"),summary=document.createElement("summary");summary.textContent="收获概率";odds.appendChild(summary);
+    for(const outcome of seed.outcomes){const p=document.createElement("p");p.textContent=outcome.label+" "+outcome.payout+"（"+outcome.weight*5+"%）";odds.appendChild(p);}
+    if(seed.id==="bomb_grass"){const note=document.createElement("p");note.className="seedDepositNote";note.textContent="种植另暂存60修盆备用金；安全收获退回。";card.appendChild(note);}
+    card.append(art,name,info,owned,actions,odds);grid.appendChild(card);
+  }
+  const selected=catalog.items.find(seed=>seed.id===selectedSeedId),choices=seedNode("seedPlotChoices");choices.innerHTML="";
+  seedNode("seedPlantSection").hidden=!selected;
+  if(selected){
+    seedNode("seedPlantTitle").textContent="把"+selected.name+"种到哪个花盆？";
+    let eligible=0;
+    (state.session?.plan||[]).forEach((id,index)=>{
+      const word=state.wordBank[id],planted=state.farm?.plants?.[id];
+      if(!word || word.progress>=2 || (planted && !planted.harvested))return;
+      eligible++;const button=document.createElement("button");button.className="smallBtn";button.textContent=String(index+1).padStart(2,"0")+"号花盆";button.disabled=farmBusy || !(state.farm?.inventory?.[selected.id]>0) || (selected.id==="bomb_grass" && state.base.coins<60);
+      button.addEventListener("click",()=>performSeedAction({type:"plant",wordId:id,seedId:selected.id}));choices.appendChild(button);
+    });
+    if(!eligible){const text=document.createElement("p");text.textContent="今天的花盆都已出苗或种过了。可以继续练习增加新田，种子会留在仓库。";choices.appendChild(text);}
+  }
+  const history=seedNode("seedHarvestHistory");history.innerHTML="";
+  for(const reward of (state.harvestRewards||[]).filter(row=>row.seed && row.claimed && row.result).slice(-3).reverse()){
+    const p=document.createElement("p");p.textContent=reward.seed.name+" · "+reward.result.label+" · 收获收入 "+reward.result.payout+(reward.result.repairCost?" · 修盆 "+reward.result.repairCost:"");history.appendChild(p);
+  }
+}
+function openSeedShop(){pauseForModal();seedNode("seedShopOverlay").classList.add("show");seedNode("seedShopStatus").textContent="";renderSeedShop();}
+seedNode("seedShopBtn").addEventListener("click",openSeedShop);
+seedNode("closeSeedShopBtn").addEventListener("click",()=>{
+  if(farmBusy)return;seedNode("seedShopOverlay").classList.remove("show");
+  if(!state.session?.current && state.session?.started){autoPaused=false;goNextOrFinish();}
+  else if(state.session?.current && !isPaused && el.answerInput.disabled && !isOutOfOxygen()){renderRound(true);}
+  else resumeFromModal();
+});
+async function farmCommand(command){
+  command.opId=Date.now().toString(36)+Math.random().toString(36).slice(2);
+  return typeof CloudSync!=="undefined"?CloudSync.farmAction(command):Farm.localAction(command);
+}
+async function performSeedAction(command){
+  if(farmBusy)return;farmBusy=true;renderSeedShop();
+  seedNode("seedShopStatus").textContent="正在保存…";
+  let result;
+  try{result=await farmCommand(command);}catch(error){result={ok:false,message:"操作未完成，请先检查同步状态。"};}
+  farmBusy=false;if(result.ok && command.type==="plant")selectedSeedId=null;
+  seedNode("seedShopStatus").textContent=result.message;refreshHeaderStats();renderFarmStrip();renderSeedShop();
+}
+async function collectSeedHarvest(reward){
+  if(farmBusy)return;farmBusy=true;awaitingHarvest=false;setAnswerDisabled(true);
+  el.growthBanner.textContent="正在保存收获…";
+  let result;
+  try{result=await farmCommand({type:"harvest",key:reward.key,roll:Farm.roll()});}catch(error){result={ok:false};}
+  farmBusy=false;
+  if(!result.ok){armHarvest(reward.wordId);el.hintText.textContent=result.message||"未确认收获，请先检查同步状态再试";return;}
+  harvestRewardKey=null;el.growthBanner.style.display="none";refreshHeaderStats();renderFarmStrip();
+  const overlay=seedNode("seedResultOverlay");overlay.dataset.effect=result.label==="爆炸"?"explode":result.label==="逃跑"?"escape":result.label==="喷浆"?"splash":result.seedId==="yaya_seed"?"sing":"harvest";
+  seedNode("seedResultTitle").textContent=result.seedName+" · "+result.label;
+  seedNode("seedResultArt").src="assets/mars/seeds/"+result.seedId+".svg?v=farm-20261203-1";
+  seedNode("seedDice").textContent=result.roll+" / 20";
+  seedNode("seedResultText").textContent="收获收入 "+result.payout+" 多多钱"+(result.refund?"；另退回修盆备用金 "+result.refund:"")+(result.repairCost?"；备用金已付修盆费 "+result.repairCost+"，花盆已修好":"");
+  overlay.classList.add("show");
+  try{if(result.seedId==="yaya_seed" && result.label!=="喷浆")playGrowSound(true);else if(result.credit)playCoinJingle(5);else playTone(160,getAudioCtx().currentTime,.25,"triangle",.1);}catch(error){}
+}
+seedNode("closeSeedResultBtn").addEventListener("click",()=>{
+  seedNode("seedResultOverlay").classList.remove("show");
+  if(state.session?.current)renderRound(true);else goNextOrFinish();
+});
+
 function openParentSettings(){
   pauseForModal();
   renderSeedCatalog();
@@ -687,6 +772,7 @@ function renderFamilySyncStatus(info){
 }
 function refreshFromFamilyCloud(){
   const parentOpen=el.parentOverlay.classList.contains("show");
+  const shopOpen=seedNode("seedShopOverlay").classList.contains("show");
   clearTimer();isPaused=false;autoPaused=false;
   awaitingHarvest=false;
   el.growthBanner.style.display="none";
@@ -698,6 +784,7 @@ function refreshFromFamilyCloud(){
   else{showStartScreen();el.startBtn.textContent=s.started?"继续学习":"开始学习";}
   renderOxygen();renderFarmStrip();renderSidebar();refreshHeaderStats();
   renderParentTable();renderLtmBox();renderSeedCatalog();
+  if(shopOpen){renderSeedShop();pauseForModal();}
   if(parentOpen){pauseForModal();el.parentOverlay.classList.add("show");}
 }
 if(typeof CloudSync!=="undefined"){

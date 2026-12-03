@@ -479,7 +479,16 @@ function completeFirstTestPass(id){
   addSessionResult(id,"passed");if(!state.session.perfectWords.includes(id)) state.session.perfectWords.push(id);
   let ore=false;
   if(w.progress===3){
-    w.harvestCycle++;state.harvestRewards.push({key:id+":"+w.harvestCycle,wordId:id,coins:coinsPerHarvest(),claimed:false});
+    w.harvestCycle++;const reward={key:id+":"+w.harvestCycle,wordId:id,coins:coinsPerHarvest(),claimed:false};
+    const planted=state.farm?.plants?.[id];
+    if(planted && !planted.harvested && planted.cycle===w.harvestCycle){
+      reward.seed=JSON.parse(JSON.stringify(planted.seed));reward.deposit=planted.deposit;
+      // 成熟时封存骰面，收获时揭晓；旧页面若仍开着，也只能领取这笔已定金额。
+      reward.roll=Farm.roll();let weight=0;
+      const outcome=reward.seed.outcomes.find(row=>(weight+=row.weight)>=reward.roll);
+      reward.coins=outcome.payout+(reward.deposit||0)-(outcome.repairCost||0);
+    }
+    state.harvestRewards.push(reward);
     // 矿石机制已退场；保留历史错法与既有奖励记录，不再发放矿石。
   }
   saveState();return {grew:true,ore,progress:w.progress};
@@ -499,6 +508,69 @@ function claimHarvest(key){
   if(!reward || reward.claimed) return 0;
   reward.claimed=true;state.base.coins+=reward.coins;saveState();return reward.coins;
 }
+
+/* 所有付费动作先在独立副本上验证，再一次提交；收获结果与到账记录同存。 */
+const Farm = (()=>{
+  const copy=value=>JSON.parse(JSON.stringify(value));
+  function ensure(data){
+    if(!data.farm)data.farm={inventory:{},plants:{},receipts:[]};
+    return data.farm;
+  }
+  function roll(){return Math.floor(Math.random()*20)+1;}
+  function apply(data,command){
+    const fail=message=>({ok:false,message});
+    const catalog=SeedCatalog.current(data);
+    if(!catalog.purchaseEnabled && command.type!=="harvest")return fail("种子商店暂未开放");
+    const farm=ensure(data);
+    const previous=farm.receipts.find(row=>row.id===command.opId);
+    if(command.opId && previous)return {...previous.result,repeated:true};
+    let result;
+    if(command.type==="buy"){
+      const seed=catalog.items.find(item=>item.id===command.seedId);
+      if(!seed)return fail("种子不存在");
+      if(data.base.coins<seed.price)return fail("多多钱不足");
+      data.base.coins-=seed.price;farm.inventory[seed.id]=(farm.inventory[seed.id]||0)+1;
+      result={ok:true,message:seed.name+"已放入仓库",spent:seed.price};
+    }else if(command.type==="plant"){
+      const seed=catalog.items.find(item=>item.id===command.seedId),word=data.wordBank[command.wordId];
+      if(!seed || !(farm.inventory[seed.id]>0))return fail("仓库里没有这颗种子");
+      if(!word || !data.session?.plan.includes(command.wordId) || word.progress>=2)return fail("请选择今天尚未出苗的花盆");
+      if(farm.plants[command.wordId] && !farm.plants[command.wordId].harvested)return fail("这个花盆已经种过了");
+      const deposit=seed.id==="bomb_grass"?60:0;
+      if(data.base.coins<deposit)return fail("种炸弹草需另留60多多钱作修盆备用金");
+      farm.inventory[seed.id]--;data.base.coins-=deposit;
+      farm.plants[command.wordId]={seed:copy(seed),cycle:(word.harvestCycle||0)+1,deposit,harvested:false};
+      result={ok:true,message:seed.name+"已种下；随这个词的学习进度生长",spent:deposit};
+    }else if(command.type==="harvest"){
+      const reward=(data.harvestRewards||[]).find(row=>row.key===command.key);
+      if(!reward)return fail("没有待收获的作物");
+      if(reward.claimed)return {...(reward.result||{ok:true,credit:reward.coins}),repeated:true};
+      let outcome={label:"收获",payout:reward.coins,repairCost:0},face=null;
+      if(reward.seed){
+        face=reward.roll??command.roll;
+        if(!Number.isInteger(face)||face<1||face>20)return fail("抽取结果无效，请重新收获");
+        let total=0;outcome=reward.seed.outcomes.find(row=>(total+=row.weight)>=face);
+        if(!outcome)return fail("作物配置有误，已保留待收获记录");
+      }
+      const repairCost=outcome.repairCost||0,deposit=reward.deposit||0;
+      if(repairCost>deposit)return fail("修盆备用金记录有误，已保留作物");
+      const refund=deposit-repairCost,credit=outcome.payout+refund;
+      if(!Number.isSafeInteger(credit)||credit<0)return fail("收获金额有误，已保留作物");
+      result={ok:true,label:outcome.label,payout:outcome.payout,refund,repairCost,credit,roll:face,
+        seedId:reward.seed?.id||null,seedName:reward.seed?.name||"基础作物"};
+      reward.claimed=true;reward.result=copy(result);reward.claimedAt=Date.now();data.base.coins+=credit;
+      if(reward.seed && farm.plants[reward.wordId]?.cycle===Number(reward.key.split(":").at(-1)))farm.plants[reward.wordId].harvested=true;
+    }else return fail("未知操作");
+    if(command.opId){farm.receipts.push({id:command.opId,result:copy(result)});farm.receipts=farm.receipts.slice(-100);}
+    return result;
+  }
+  function localAction(command){
+    const draft=copy(state),result=apply(draft,command);if(!result.ok || result.repeated)return result;
+    try{draft.updatedAt=Date.now();localStorage.setItem(STORAGE_KEY,JSON.stringify(draft));state=draft;return result;}
+    catch(error){return {ok:false,message:"保存未完成，未扣钱。请先导出学习存档。"};}
+  }
+  return {apply,localAction,roll};
+})();
 function extendSession(count){
   const s=state.session,touched=new Set([...s.plan,...s.sequence]),words=Object.values(state.wordBank).filter(w=>w.progress<3 && !w.needsExplanation && !touched.has(w.id) && w.firstTestDate!==todayStr());
   words.sort((a,b)=>Number(!!b.lastPracticed)-Number(!!a.lastPracticed));const ids=words.slice(0,count).map(w=>w.id);
