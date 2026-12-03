@@ -671,8 +671,10 @@ function renderSeedShop(){
   for(const seed of catalog.items){
     const card=document.createElement("article");card.className="seedShopCard";
     const art=seedImage(seed.id),name=document.createElement("h3");name.textContent=seed.name;
-    const info=document.createElement("p"),payouts=seed.outcomes.map(row=>row.payout);
-    info.textContent="收获 "+Math.min(...payouts)+"～"+Math.max(...payouts)+" 多多钱";
+    const story=SEED_STORIES[seed.id],description=document.createElement("p");description.className="seedDescription";
+    description.textContent=story?.description||"";
+    const info=document.createElement("p"),payouts=seed.outcomes.map(row=>row.payout);info.className="seedSaleRange";
+    info.textContent="收获可得 "+Math.min(...payouts)+"～"+Math.max(...payouts)+" 多多钱。"+(story?.wish||"");
     const stock=state.farm?.inventory?.[seed.id]||0,owned=document.createElement("p");owned.className="seedStock";owned.textContent="库存 "+stock;
     const buy=document.createElement("button");buy.className="marioBtn small";buy.textContent="购买 · "+seed.price;
     buy.disabled=farmBusy || !catalog.purchaseEnabled || state.base.coins<seed.price;
@@ -680,10 +682,8 @@ function renderSeedShop(){
     const plant=document.createElement("button");plant.className="smallBtn";plant.textContent="选田种植";plant.disabled=farmBusy || !stock;
     plant.addEventListener("click",()=>{selectedSeedId=seed.id;renderSeedShop();seedNode("seedPlantTitle").scrollIntoView?.({block:"nearest",behavior:"smooth"});});
     const actions=document.createElement("div");actions.className="rowBtns";actions.append(buy,plant);
-    const odds=document.createElement("details"),summary=document.createElement("summary");summary.textContent="收获概率";odds.appendChild(summary);
-    for(const outcome of seed.outcomes){const p=document.createElement("p");p.textContent=outcome.label+" "+outcome.payout+"（"+outcome.weight*5+"%）";odds.appendChild(p);}
     if(seed.id==="bomb_grass"){const note=document.createElement("p");note.className="seedDepositNote";note.textContent="种植另暂存60修盆备用金；安全收获退回。";card.appendChild(note);}
-    card.append(art,name,info,owned,actions,odds);grid.appendChild(card);
+    card.append(art,name,description,info,owned,actions);grid.appendChild(card);
   }
   const selected=catalog.items.find(seed=>seed.id===selectedSeedId),choices=seedNode("seedPlotChoices");choices.innerHTML="";
   seedNode("seedPlantSection").hidden=!selected;
