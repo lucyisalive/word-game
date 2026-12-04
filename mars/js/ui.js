@@ -675,18 +675,16 @@ function renderSeedShop(){
     description.textContent=story?.description||"";
     const info=document.createElement("p"),payouts=seed.outcomes.map(row=>row.payout);info.className="seedSaleRange";
     info.textContent="收获可得 "+Math.min(...payouts)+"～"+Math.max(...payouts)+" 多多钱。"+(story?.wish||"");
-    const stock=state.farm?.inventory?.[seed.id]||0,owned=document.createElement("p");owned.className="seedStock";owned.textContent="库存 "+stock;
-    const buy=document.createElement("button");buy.className="marioBtn small";buy.textContent="购买 · "+seed.price;
-    buy.disabled=farmBusy || !catalog.purchaseEnabled || state.base.coins<seed.price;
+    const cost=Farm.quote(state,seed.id);
+    const buy=document.createElement("button");buy.className="marioBtn small";buy.textContent=cost.prepaid?(cost.total?"种植已购种子 · "+cost.total:"种植已购种子"):"购买并种植 · "+cost.total;
+    buy.disabled=farmBusy || !catalog.purchaseEnabled || state.base.coins<cost.total;
     if(!catalog.purchaseEnabled)buy.textContent="暂未开放";
-    else if(state.base.coins<seed.price)buy.textContent="还差 "+(seed.price-state.base.coins)+" 多多钱";
+    else if(state.base.coins<cost.total)buy.textContent="还差 "+(cost.total-state.base.coins)+" 多多钱";
     else if(farmBusy && farmActiveSeedId===seed.id)buy.textContent="正在保存…";
-    buy.addEventListener("click",()=>performSeedAction({type:"buy",seedId:seed.id}));
-    const plant=document.createElement("button");plant.className="smallBtn";plant.textContent="选田种植";plant.disabled=farmBusy || !stock;
-    plant.addEventListener("click",()=>{selectedSeedId=seed.id;renderSeedShop();seedNode("seedPlantTitle").scrollIntoView?.({block:"nearest",behavior:"smooth"});});
-    const actions=document.createElement("div");actions.className="rowBtns";actions.append(buy,plant);
-    if(seed.id==="bomb_grass"){const note=document.createElement("p");note.className="seedDepositNote";note.textContent="种植另暂存60修盆备用金；安全收获退回。";card.appendChild(note);}
-    card.append(art,name,description,info,owned,actions);
+    buy.addEventListener("click",()=>{selectedSeedId=seed.id;renderSeedShop();seedNode("seedPlantTitle").scrollIntoView?.({block:"nearest",behavior:"smooth"});});
+    const actions=document.createElement("div");actions.className="rowBtns";actions.appendChild(buy);
+    if(seed.id==="bomb_grass"){const note=document.createElement("p");note.className="seedDepositNote";note.textContent=cost.prepaid?"种子已付过钱，本次只暂存60修盆备用金；安全收获退回。":"种子50＋暂存60修盆备用金；安全收获退回备用金。";card.appendChild(note);}
+    card.append(art,name,description,info,actions);
     if(farmFeedback?.seedId===seed.id){
       const feedback=document.createElement("p");feedback.className="seedCardFeedback";feedback.setAttribute("role","status");feedback.dataset.ok=String(farmFeedback.ok);feedback.textContent=farmFeedback.message;card.appendChild(feedback);
     }
@@ -696,15 +694,16 @@ function renderSeedShop(){
   const selected=catalog.items.find(seed=>seed.id===selectedSeedId),choices=seedNode("seedPlotChoices");choices.innerHTML="";
   seedNode("seedPlantSection").hidden=!selected;
   if(selected){
+    const cost=Farm.quote(state,selected.id);
     seedNode("seedPlantTitle").textContent="把"+selected.name+"种到哪个花盆？";
     let eligible=0;
     (state.session?.plan||[]).forEach((id,index)=>{
       const word=state.wordBank[id],planted=state.farm?.plants?.[id];
       if(!word || word.progress>=2 || (planted && !planted.harvested))return;
-      eligible++;const button=document.createElement("button");button.className="smallBtn";button.textContent=String(index+1).padStart(2,"0")+"号花盆";button.disabled=farmBusy || !(state.farm?.inventory?.[selected.id]>0) || (selected.id==="bomb_grass" && state.base.coins<60);
+      eligible++;const button=document.createElement("button");button.className="smallBtn";button.textContent=String(index+1).padStart(2,"0")+"号花盆 · "+cost.total+" 多多钱";button.disabled=farmBusy || state.base.coins<cost.total;
       button.addEventListener("click",()=>performSeedAction({type:"plant",wordId:id,seedId:selected.id}));choices.appendChild(button);
     });
-    if(!eligible){const text=document.createElement("p");text.textContent="今天的花盆都已出苗或种过了。可以继续练习增加新田，种子会留在仓库。";choices.appendChild(text);}
+    if(!eligible){const text=document.createElement("p");text.textContent="今天没有可种的花盆，还未扣钱。可以继续练习增加新田。";choices.appendChild(text);}
   }
   const history=seedNode("seedHarvestHistory");history.innerHTML="";
   for(const reward of (state.harvestRewards||[]).filter(row=>row.seed && row.claimed && row.result).slice(-3).reverse()){
@@ -731,7 +730,6 @@ async function performSeedAction(command){
   try{result=await farmCommand(command);}catch(error){result={ok:false,message:"操作未完成，请先检查同步状态。"};}
   farmBusy=false;farmActiveSeedId=null;if(result.ok && command.type==="plant")selectedSeedId=null;
   let message=result.message;
-  if(result.ok && command.type==="buy")message="已购买 1 颗，库存现有 "+(state.farm?.inventory?.[command.seedId]||0)+" 颗。点“选田种植”即可使用。";
   farmFeedback={seedId:command.seedId,ok:result.ok,message};
   seedNode("seedShopStatus").textContent=message;refreshHeaderStats();renderFarmStrip();renderSeedShop();
 }

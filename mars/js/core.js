@@ -513,8 +513,17 @@ function claimHarvest(key){
 const Farm = (()=>{
   const copy=value=>JSON.parse(JSON.stringify(value));
   function ensure(data){
-    if(!data.farm)data.farm={inventory:{},plants:{},receipts:[]};
+    if(!data.farm)data.farm={plants:{},receipts:[]};
     return data.farm;
+  }
+  function quote(data,seedId){
+    const seed=SeedCatalog.current(data).items.find(item=>item.id===seedId);
+    if(!seed)return null;
+    // 旧版已经付款的种子继续可用；新流程不再生成库存。
+    const oldCount=data.farm?.inventory?.[seedId];
+    const prepaid=Number.isSafeInteger(oldCount) && oldCount>0;
+    const price=prepaid?0:seed.price,deposit=seedId==="bomb_grass"?60:0;
+    return {price,deposit,total:price+deposit,prepaid};
   }
   function roll(){return Math.floor(Math.random()*20)+1;}
   function apply(data,command){
@@ -525,22 +534,23 @@ const Farm = (()=>{
     const previous=farm.receipts.find(row=>row.id===command.opId);
     if(command.opId && previous)return {...previous.result,repeated:true};
     let result;
-    if(command.type==="buy"){
-      const seed=catalog.items.find(item=>item.id===command.seedId);
-      if(!seed)return fail("种子不存在");
-      if(data.base.coins<seed.price)return fail("多多钱不足");
-      data.base.coins-=seed.price;farm.inventory[seed.id]=(farm.inventory[seed.id]||0)+1;
-      result={ok:true,message:seed.name+"已放入仓库",spent:seed.price};
-    }else if(command.type==="plant"){
+    if(command.type==="plant"){
       const seed=catalog.items.find(item=>item.id===command.seedId),word=data.wordBank[command.wordId];
-      if(!seed || !(farm.inventory[seed.id]>0))return fail("仓库里没有这颗种子");
+      if(!seed)return fail("种子不存在");
       if(!word || !data.session?.plan.includes(command.wordId) || word.progress>=2)return fail("请选择今天尚未出苗的花盆");
       if(farm.plants[command.wordId] && !farm.plants[command.wordId].harvested)return fail("这个花盆已经种过了");
-      const deposit=seed.id==="bomb_grass"?60:0;
-      if(data.base.coins<deposit)return fail("种炸弹草需另留60多多钱作修盆备用金");
-      farm.inventory[seed.id]--;data.base.coins-=deposit;
+      const cost=quote(data,seed.id),deposit=cost.deposit;
+      if(data.base.coins<cost.total)return fail("多多钱不足，还差 "+(cost.total-data.base.coins)+(deposit?"（含60修盆备用金）":""));
+      data.base.coins-=cost.total;
+      if(cost.prepaid){
+        farm.inventory[seed.id]--;
+        if(!farm.inventory[seed.id])delete farm.inventory[seed.id];
+        if(!Object.keys(farm.inventory).length)delete farm.inventory;
+      }
       farm.plants[command.wordId]={seed:copy(seed),cycle:(word.harvestCycle||0)+1,deposit,harvested:false};
-      result={ok:true,message:seed.name+"已种下；随这个词的学习进度生长",spent:deposit};
+      result={ok:true,message:seed.name+(cost.prepaid?"已种下，使用之前购买的种子":"已购买并种下")+"；随这个词的学习进度生长",spent:cost.total,prepaid:cost.prepaid};
+    }else if(command.type==="buy"){
+      return fail("请选择花盆后购买种植");
     }else if(command.type==="harvest"){
       const reward=(data.harvestRewards||[]).find(row=>row.key===command.key);
       if(!reward)return fail("没有待收获的作物");
@@ -569,7 +579,7 @@ const Farm = (()=>{
     try{draft.updatedAt=Date.now();localStorage.setItem(STORAGE_KEY,JSON.stringify(draft));state=draft;return result;}
     catch(error){return {ok:false,message:"保存未完成，未扣钱。请先导出学习存档。"};}
   }
-  return {apply,localAction,roll};
+  return {apply,localAction,roll,quote};
 })();
 function extendSession(count){
   const s=state.session,touched=new Set([...s.plan,...s.sequence]),words=Object.values(state.wordBank).filter(w=>w.progress<3 && !w.needsExplanation && !touched.has(w.id) && w.firstTestDate!==todayStr());
