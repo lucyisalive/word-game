@@ -436,6 +436,27 @@ function pickNextTask(s){
 function totalRoundsFor(t){const w=state.wordBank[t.wordId];return t.type==="learn" && w.syllables && w.syllables.length>1?w.syllables.length+1:1;}
 function isPartialRound(t){const syll=state.wordBank[t.wordId].syllables||[];return t.type==="learn" && syll.length>1 && t.roundIndex<syll.length;}
 function expectedAnswerFor(t){const w=state.wordBank[t.wordId];return isPartialRound(t)?w.syllables[t.roundIndex]:w.word;}
+// 只用于出题提示，不改家长录入的大小写、标点或判分。
+function sentenceInfoFor(entry){
+  const text=String(entry?.word||"").trim();
+  if(!text || /^(?:(?:[a-z]\.){2,}|(?:mr|mrs|ms|dr|prof|sr|jr|st|etc|vs)\.)$/i.test(text))return null;
+  const tokens=text.match(/[a-z]+(?:['’][a-z]+)*/gi)||[];
+  if(!tokens.length)return null;
+  const ending=text.match(/[.!?。？！…]+["'”’)]*$/u)?.[0]||"";
+  const bare=text.replace(/[.!?。？！…]+["'”’)]*$/u,"").trim();
+  const normalized=bare.toLowerCase().replace(/’/g,"'").replace(/\s+/g," ");
+  const expressions=["let me try","keep going","take it easy","see you soon","here you are"];
+  const explicitEnd=/^[.!?。？！]/.test(ending) && !/^\.{2,}["'”’)]*$/.test(ending);
+  const subjectClause=/^(?:i|you|he|she|it|we|they|this|that|these|those|there)\s+(?:am|is|are|was|were|have|has|had|do|does|did|can|could|will|would|should|must|may|might|like|likes|love|loves|need|needs|want|wants|know|knows|live|lives|play|plays|eat|eats|drink|drinks|feel|feels|look|looks|think|thinks|enjoy|enjoys|go|goes|see|say|walk|walks|run|runs|read|reads|write|writes|help|helps)\b/i.test(bare);
+  const contractedClause=/^(?:i|you|he|she|it|we|they|this|that|there)['’](?:m|s|re|ve|ll|d)\s+\S/i.test(bare);
+  const question=/^(?:(?:am|is|are|was|were|do|does|did|can|could|will|would|should|must|may|have|has|had)\s+(?:i|you|he|she|it|we|they|there|this|that)\s+\S|(?:what|where|when|why|who|how)\s+(?:am|is|are|was|were|do|does|did|can|could|will|would|should|has|have|happened)\b|(?:what|where|who|how)['’]s\s+\S)/i.test(bare);
+  const singleUtterance=/^(?:hello|hi|goodbye|thanks|stop|yes|no)$/i.test(bare) && explicitEnd;
+  if(!((explicitEnd && tokens.length>1) || singleUtterance || subjectClause || contractedClause || question || expressions.includes(normalized)))return null;
+  const first=text.match(/[a-z]/i)[0];
+  const capitalization=first===first.toUpperCase()?"首字母大写":"首字母小写";
+  const endings={".":"句末加英文句号（.）","?":"句末加英文问号（?）","!":"句末加英文感叹号（!）","。":"句末加中文句号（。）","？":"句末加中文问号（？）","！":"句末加中文感叹号（！）"};
+  return {capitalization,ending,format:capitalization+" · "+(ending?(endings[ending]||"句末标点："+ending):"句末不加标点")};
+}
 function expectedOffsetFor(t){const w=state.wordBank[t.wordId];return isPartialRound(t)?w.syllables.slice(0,t.roundIndex).join("").length:0;}
 function roundLabelFor(t){
   const labels={test:"独立整词首测",practice:"整词巩固练习",recheck:"隔词练习复查",ltm:"长时记忆抽查"};

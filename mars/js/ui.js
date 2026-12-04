@@ -179,7 +179,23 @@ function renderTiles(groups, revealAll, wrongSet){
   });
 }
 
+function clearSentenceHint(){
+  const tag=document.getElementById("sentenceTag"),hint=document.getElementById("sentenceFormatHint"),area=document.getElementById("promptArea");
+  if(tag)tag.hidden=true;
+  if(hint){hint.hidden=true;hint.textContent="";}
+  if(area)area.dataset.sentence="false";
+  el.stage.dataset.sentence="false";
+}
+function renderSentenceHint(info,partial){
+  if(!info)return;
+  const tag=document.getElementById("sentenceTag"),hint=document.getElementById("sentenceFormatHint"),area=document.getElementById("promptArea");
+  if(!tag || !hint || !area)return; // 兼容浏览器短暂保留旧版页面结构。
+  tag.hidden=false;hint.hidden=false;hint.textContent=partial?"本轮只填缺少的部分":info.format;
+  area.dataset.sentence="true";
+  el.stage.dataset.sentence="true";
+}
 function hideAllOverlays(){
+  clearSentenceHint();
   el.startScreen.style.display = "none";
   el.summaryScreen.style.display = "none";
   el.doneScreen.style.display = "none";
@@ -208,17 +224,19 @@ function renderRound(fromCloud=false){
     return;
   }
   const partial = isPartialRound(task);
+  const sentence=sentenceInfoFor(word);
   hideAllOverlays();
-  el.roundLabel.textContent = roundLabelFor(task);
+  el.roundLabel.textContent = sentence?roundLabelFor(task).replace(/整词/g,"整句"):roundLabelFor(task);
   el.meaningBadge.textContent = word.meaning;
+  renderSentenceHint(sentence,partial);
   renderTiles(tileGroupsFor(task, false), false);
   setAnswerDisabled(false);
   const oxygen=ensureQuestionOxygen(task);
   el.answerInput.value=oxygen.oxygenDraft||"";
-  el.answerInput.placeholder = partial ? "输入缺少的字母" : "输入完整单词";
+  el.answerInput.placeholder = partial ? "输入缺少的字母" : sentence?"输入完整句子":"输入完整单词";
   el.hintText.textContent = partial
     ? "✏️ 只输入缺少的字母（注意大小写）　|　Enter 提交　|　留空 Enter 重听"
-    : "✏️ 这一关请输入完整单词（注意大小写）　|　Enter 提交　|　留空 Enter 重听";
+    : sentence?"✏️ 请输入完整句子，注意上方的大小写和标点提示　|　Enter 提交　|　留空 Enter 重听":"✏️ 这一关请输入完整单词（注意大小写）　|　Enter 提交　|　留空 Enter 重听";
   el.answerInput.focus();
   el.pauseBtn.disabled = false;
   refreshHeaderStats();
@@ -323,7 +341,7 @@ function submitAnswer(rawVal,isTimeout){
     if(t.type==="learn") completeLearnPass(t.wordId);
     else if(t.type==="ltm") completeLtmPass(t.wordId);
     else if(!growth || !growth.grew) completeRecheckPass(t.wordId);
-    s.current=null;saveState();
+    s.current=null;saveState();clearSentenceHint();
     playCorrectSound();playMiniCheck();refreshHeaderStats();renderSidebar();
     if(growth && growth.grew){
       renderFarmStrip({grow:t.wordId});
