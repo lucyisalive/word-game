@@ -661,7 +661,7 @@ function renderSeedCatalog(){
   }
 }
 
-let selectedSeedId=null,farmBusy=false;
+let selectedSeedId=null,farmBusy=false,farmFeedback=null,farmActiveSeedId=null;
 const seedNode=id=>document.getElementById(id);
 function seedModalOpen(){return seedNode("seedShopOverlay").classList.contains("show") || seedNode("seedResultOverlay").classList.contains("show");}
 function seedImage(id){const img=document.createElement("img");img.src="assets/mars/seeds/"+id+".svg?v=farm-20261203-1";img.alt="";return img;}
@@ -678,13 +678,21 @@ function renderSeedShop(){
     const stock=state.farm?.inventory?.[seed.id]||0,owned=document.createElement("p");owned.className="seedStock";owned.textContent="库存 "+stock;
     const buy=document.createElement("button");buy.className="marioBtn small";buy.textContent="购买 · "+seed.price;
     buy.disabled=farmBusy || !catalog.purchaseEnabled || state.base.coins<seed.price;
+    if(!catalog.purchaseEnabled)buy.textContent="暂未开放";
+    else if(state.base.coins<seed.price)buy.textContent="还差 "+(seed.price-state.base.coins)+" 多多钱";
+    else if(farmBusy && farmActiveSeedId===seed.id)buy.textContent="正在保存…";
     buy.addEventListener("click",()=>performSeedAction({type:"buy",seedId:seed.id}));
     const plant=document.createElement("button");plant.className="smallBtn";plant.textContent="选田种植";plant.disabled=farmBusy || !stock;
     plant.addEventListener("click",()=>{selectedSeedId=seed.id;renderSeedShop();seedNode("seedPlantTitle").scrollIntoView?.({block:"nearest",behavior:"smooth"});});
     const actions=document.createElement("div");actions.className="rowBtns";actions.append(buy,plant);
     if(seed.id==="bomb_grass"){const note=document.createElement("p");note.className="seedDepositNote";note.textContent="种植另暂存60修盆备用金；安全收获退回。";card.appendChild(note);}
-    card.append(art,name,description,info,owned,actions);grid.appendChild(card);
+    card.append(art,name,description,info,owned,actions);
+    if(farmFeedback?.seedId===seed.id){
+      const feedback=document.createElement("p");feedback.className="seedCardFeedback";feedback.setAttribute("role","status");feedback.dataset.ok=String(farmFeedback.ok);feedback.textContent=farmFeedback.message;card.appendChild(feedback);
+    }
+    grid.appendChild(card);
   }
+  seedNode("closeSeedShopBtn").disabled=farmBusy;
   const selected=catalog.items.find(seed=>seed.id===selectedSeedId),choices=seedNode("seedPlotChoices");choices.innerHTML="";
   seedNode("seedPlantSection").hidden=!selected;
   if(selected){
@@ -716,12 +724,16 @@ async function farmCommand(command){
   return typeof CloudSync!=="undefined"?CloudSync.farmAction(command):Farm.localAction(command);
 }
 async function performSeedAction(command){
-  if(farmBusy)return;farmBusy=true;renderSeedShop();
+  if(farmBusy)return;farmBusy=true;farmActiveSeedId=command.seedId;
+  farmFeedback={seedId:command.seedId,ok:true,message:"正在保存，请稍候…"};renderSeedShop();
   seedNode("seedShopStatus").textContent="正在保存…";
   let result;
   try{result=await farmCommand(command);}catch(error){result={ok:false,message:"操作未完成，请先检查同步状态。"};}
-  farmBusy=false;if(result.ok && command.type==="plant")selectedSeedId=null;
-  seedNode("seedShopStatus").textContent=result.message;refreshHeaderStats();renderFarmStrip();renderSeedShop();
+  farmBusy=false;farmActiveSeedId=null;if(result.ok && command.type==="plant")selectedSeedId=null;
+  let message=result.message;
+  if(result.ok && command.type==="buy")message="已购买 1 颗，库存现有 "+(state.farm?.inventory?.[command.seedId]||0)+" 颗。点“选田种植”即可使用。";
+  farmFeedback={seedId:command.seedId,ok:result.ok,message};
+  seedNode("seedShopStatus").textContent=message;refreshHeaderStats();renderFarmStrip();renderSeedShop();
 }
 async function collectSeedHarvest(reward){
   if(farmBusy)return;farmBusy=true;awaitingHarvest=false;setAnswerDisabled(true);

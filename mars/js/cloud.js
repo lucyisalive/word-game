@@ -17,6 +17,7 @@ const CloudSync = (()=>{
   let db=null,ref=null,unsubscribe=null,sdkPromise=null;
   let ready=false,applying=false,busy=false,generation=0,revision=0,dirty=false,change=0,saveTimer=null;
   let remoteQueue=Promise.resolve(),archiveReady=false;
+  let uploadPromise=null,farmPromise=null;
   let remoteHandler=null,statusHandler=null,status={phase:"local",text:"尚未连接家庭码，进度保存在本机。",connected:false};
   const clone=value=>JSON.parse(JSON.stringify(value));
   function getPasscode(){try{return localStorage.getItem(PASSCODE_KEY)||"";}catch{return "";}}
@@ -155,7 +156,7 @@ const CloudSync = (()=>{
         if(stamp!==generation || !snapshot.exists || snapshot.metadata?.hasPendingWrites || snapshot.metadata?.fromCache)return;
         const data=snapshot.data(),next=Number(data.revision)||0;
         if(!valid(data.state) || next<=revision)return;
-        if(data.writer===sessionId){revision=next;writeMeta();return;}
+        if(data.writer===sessionId){if(!farmPromise){revision=next;writeMeta();}return;}
         if(dirty){emit("conflict","另一台设备已有新进度。本机未同步记录仍保留，请先导出备份并核对，再读取云端。");return;}
         try{await adopt(data);emit("synced","已连接家庭码，进度会自动同步。其他设备输入同一码即可继续。");}
         catch(error){if(error.message==="local-changed-during-read")emit("conflict","读取期间本机有新记录，已保留两边存档，请重新同步。");else failure(error,"读取并保存云端记录");}
@@ -169,8 +170,12 @@ const CloudSync = (()=>{
     if(status.phase!=="conflict")emit("pending","进度已保存在本机，正在准备同步…");
     clearTimeout(saveTimer);saveTimer=setTimeout(()=>flush(),600);
   }
-  async function flush(){
-    if(!ready || !ref || !dirty || busy || status.phase==="conflict")return false;
+  function flush(){
+    if(uploadPromise)return uploadPromise;
+    if(!ready || !ref || !dirty || busy || status.phase==="conflict")return Promise.resolve(false);
+    uploadPromise=uploadPending().finally(()=>{uploadPromise=null;});return uploadPromise;
+  }
+  async function uploadPending(){
     busy=true;clearTimeout(saveTimer);
     const target=ref,stamp=generation,serial=change,base=revision,payload=clone(state);
     emit("saving","正在保存到云端…");
@@ -197,14 +202,26 @@ const CloudSync = (()=>{
       if(stamp===generation && dirty && !["conflict","storage-error"].includes(status.phase)){clearTimeout(saveTimer);saveTimer=setTimeout(()=>flush(),status.phase==="offline"?10000:800);}
     }
   }
-  async function farmAction(command){
+  function farmAction(command){
+    if(farmPromise)return Promise.resolve({ok:false,message:"上一笔种子操作正在保存，请稍候。"});
+    farmPromise=performFarmAction(command).finally(()=>{farmPromise=null;});return farmPromise;
+  }
+  async function performFarmAction(command){
     if(!getPasscode())return Farm.localAction(command);
     const fail=message=>({ok:false,message});
+    // 买种子常紧接着答题或暂停；等待已有上传，不把正常的自动同步当作失败。
+    if(uploadPromise)await uploadPromise;
+    await remoteQueue;
     if(!ready || !ref || busy || ["conflict","connecting","storage-error"].includes(status.phase))return fail("请先在右上角完成同步，再操作种子");
-    if(dirty && !await flush())return fail("进度尚未同步，未扣钱，请联网后重试");
+    if(dirty && (!await flush() || dirty))return fail("进度尚未同步，未扣钱，请联网后重试");
     const target=ref,stamp=generation,base=revision,serial=change;
+    let committed=null;
     busy=true;emit("saving","正在保存种子操作…");
     try{
+      // 先确认本机能保存备份，避免云端扣款后才发现浏览器存储不可用。
+      await backupLocal("farm");
+      localStorage.setItem(STORAGE_KEY,JSON.stringify(state));
+      if(stamp!==generation || serial!==change)throw new Error("cloud-conflict");
       const done=await db.runTransaction(async tx=>{
         const snapshot=await tx.get(target),data=snapshot.exists?snapshot.data():null;
         if((Number(data?.revision)||0)!==base)throw new Error("cloud-conflict");
@@ -214,10 +231,15 @@ const CloudSync = (()=>{
         const envelope={game:"duoduo-v3",state:draft,revision:base+1,updatedAt:Date.now(),writer:sessionId};
         tx.set(target,envelope);return {result,envelope};
       });
+      committed=done.envelope||null;
       if(stamp!==generation || serial!==change)throw new Error("cloud-conflict");
       if(done.envelope)await adopt(done.envelope,false);
       emit("synced","种子操作已保存到云端。");return done.result;
     }catch(error){
+      if(committed){
+        emit("conflict","种子操作已存入云端，但本机读取未完成。请先同步核对，不要重复购买。");
+        return {ok:false,committed:true,message:"这笔操作已存入云端，请先同步读回；不会重复发放收获。"};
+      }
       if(error.message==="cloud-conflict")emit("conflict","另一台设备有新记录，已保留两边存档，请先同步再操作种子。");
       else failure(error,"保存种子操作");
       return fail("操作未确认，请先同步核对。已保存的收获不会重复发放。");
