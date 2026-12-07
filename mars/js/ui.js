@@ -66,7 +66,7 @@ function pauseGame(persist=true){
   renderOxygen();if(persist)saveState();
 }
 function resumeGame(){
-  if(!isPaused)return;
+  if(!isPaused || shopOpening || shopClosing || seedModalOpen())return;
   if(isOutOfOxygen()){showGameOver();return;}
   isPaused=false;el.pauseBtn.textContent="Ⅱ";el.pauseBtn.title="暂停计时";
   el.roundLabel.textContent=pausedLabelBackup;el.hintText.textContent=pausedHintBackup;
@@ -85,10 +85,10 @@ function resumeFromModal(){
 function pauseForBackground(){
   autoPaused=false;pauseGame();
 }
-document.addEventListener("visibilitychange",()=>{if(document.hidden)pauseForBackground();});
+document.addEventListener("visibilitychange",()=>{if(document.hidden){pauseForBackground();stopShopForBackground();}});
 if(typeof window.addEventListener==="function"){
-  window.addEventListener("blur",pauseForBackground);
-  window.addEventListener("pagehide",()=>{pauseForBackground();saveState();});
+  window.addEventListener("blur",()=>{pauseForBackground();stopShopForBackground();});
+  window.addEventListener("pagehide",()=>{pauseForBackground();stopShopForBackground();if(!shopClosing && !shopOpening)saveState();});
 }
 
 /* ============================================================================
@@ -680,11 +680,51 @@ function renderSeedCatalog(){
 }
 
 let selectedSeedId=null,farmBusy=false,farmFeedback=null,farmActiveSeedId=null;
+let shopVisitId=null,shopOpening=false,shopClosing=false,shopClock=null,shopHeartbeatBusy=false,shopStopAt=null;
+const SHOP_CLOSE_KEY="planet_shop_close_v1";
 const seedNode=id=>document.getElementById(id);
 function seedModalOpen(){return seedNode("seedShopOverlay").classList.contains("show") || seedNode("seedResultOverlay").classList.contains("show");}
+function shopFamily(){return typeof CloudSync!=="undefined" && CloudSync.getPasscode()?CloudSync.documentId(CloudSync.getPasscode()):"local";}
+function shopAccess(){const info=ShopTime.info(state);return !shopOpening && !shopClosing && info.live && info.active.id===shopVisitId;}
+function renderShopClock(){
+  const left=Math.ceil(ShopTime.info(state).remainingMs/1000);
+  seedNode("shopTimeLabel").textContent="今日采购剩余 "+String(Math.floor(left/60)).padStart(2,"0")+":"+String(left%60).padStart(2,"0")+" · 每天00:00重置";
+}
+function readShopClose(){try{return JSON.parse(localStorage.getItem(SHOP_CLOSE_KEY)||"null");}catch{return null;}}
+async function retryShopClose(){
+  const pending=readShopClose();if(!pending || pending.family!==shopFamily())return true;
+  const result=await farmCommand({type:"shopClose",visitId:pending.visitId,at:pending.at});
+  if(result.ok && readShopClose()?.visitId===pending.visitId)localStorage.removeItem(SHOP_CLOSE_KEY);
+  return result.ok;
+}
+function stopShopForBackground(){
+  if(!seedNode("seedShopOverlay").classList.contains("show"))return;
+  // 先记下离开时刻；即使页面立即关闭，下次也按这个时刻结算。
+  closeSeedShop("采购已暂停，重新打开商店可继续。",false);
+}
+function startShopClock(){
+  clearInterval(shopClock);let lastHeartbeat=Date.now();
+  shopClock=setInterval(()=>{
+    renderShopClock();
+    if(!shopAccess()){
+      const exhausted=ShopTime.info(state).remainingMs<=0;
+      closeSeedShop(exhausted?"今天的5分钟采购时间已用完，明天再来。":"采购连接已暂停，请重新打开商店。",false,true);return;
+    }
+    if(Date.now()-lastHeartbeat>=5000 && !shopHeartbeatBusy){
+      lastHeartbeat=Date.now();shopHeartbeatBusy=true;
+      farmCommand({type:"shopHeartbeat",visitId:shopVisitId,at:Date.now()}).then(result=>{
+        if(!result.ok || !result.allowed)closeSeedShop(result.message||"采购连接已暂停，请重新打开商店。",false,true);
+      }).catch(()=>closeSeedShop("采购连接已暂停，请重新打开商店。",false,true)).finally(()=>{shopHeartbeatBusy=false;});
+    }
+  },1000);
+}
 function seedImage(id){const img=document.createElement("img");img.src="assets/mars/seeds/"+id+".svg?v=farm-20261203-1";img.alt="";return img;}
 function renderSeedShop(){
   const catalog=SeedCatalog.current(state),grid=seedNode("seedShopGrid");grid.innerHTML="";
+  const allowed=shopAccess();renderShopClock();
+  grid.hidden=!allowed;seedNode("seedHarvestHistory").hidden=!allowed;
+  seedNode("closeSeedShopBtn").disabled=farmBusy || shopOpening || shopClosing;
+  if(!allowed){seedNode("seedPlantSection").hidden=true;seedNode("seedPlotChoices").innerHTML="";return;}
   seedNode("seedWallet").textContent="可用多多钱 "+state.base.coins;
   for(const seed of catalog.items){
     const card=document.createElement("article");card.className="seedShopCard";
@@ -728,20 +768,62 @@ function renderSeedShop(){
     const p=document.createElement("p");p.textContent=reward.seed.name+" · "+reward.result.label+" · 收获收入 "+reward.result.payout+(reward.result.repairCost?" · 修盆 "+reward.result.repairCost:"");history.appendChild(p);
   }
 }
-function openSeedShop(){pauseForModal();seedNode("seedShopOverlay").classList.add("show");seedNode("seedShopStatus").textContent="";renderSeedShop();}
+async function openSeedShop(){
+  if(shopOpening || shopClosing || farmBusy || shopVisitId)return;
+  pauseForModal();shopOpening=true;shopStopAt=null;selectedSeedId=null;farmFeedback=null;
+  seedNode("seedShopOverlay").classList.add("show");seedNode("seedShopStatus").textContent="正在核对今日采购时间…";renderSeedShop();
+  let result;
+  try{
+    if(!await retryShopClose())throw Error("pending-close");
+    if(shopStopAt!==null || document.hidden){shopOpening=false;await closeSeedShop("采购已暂停，重新打开商店可继续。",false);return;}
+    shopVisitId=Date.now().toString(36)+Math.random().toString(36).slice(2);
+    result=await farmCommand({type:"shopOpen",visitId:shopVisitId,timeZone:ShopTime.localZone()});
+  }catch(error){result={ok:false,message:"请先完成同步，再打开种子商店。"};}
+  shopOpening=false;
+  if(shopStopAt!==null || document.hidden){await closeSeedShop("采购已暂停，重新打开商店可继续。",false);return;}
+  if(!result.ok || !result.allowed){
+    shopVisitId=null;seedNode("seedShopStatus").textContent=result.message||"今天的5分钟采购时间已用完，明天再来。";
+  }else{seedNode("seedShopStatus").textContent="";startShopClock();}
+  renderSeedShop();
+}
 seedNode("seedShopBtn").addEventListener("click",openSeedShop);
-seedNode("closeSeedShopBtn").addEventListener("click",()=>{
-  if(farmBusy)return;seedNode("seedShopOverlay").classList.remove("show");
+async function closeSeedShop(message="",resume=true,notice=false){
+  if(shopClosing)return;
+  if(shopStopAt===null)shopStopAt=Date.now();
+  // 打开请求可能仍在途中，立即隐藏货架，等请求完成后按离开时刻停表。
+  if(shopOpening){
+    seedNode("seedShopGrid").hidden=true;seedNode("seedPlantSection").hidden=true;seedNode("seedHarvestHistory").hidden=true;
+    if(shopVisitId)try{localStorage.setItem(SHOP_CLOSE_KEY,JSON.stringify({visitId:shopVisitId,at:shopStopAt,family:shopFamily()}));}catch(error){}
+    return;
+  }
+  shopClosing=true;clearInterval(shopClock);shopClock=null;
+  seedNode("seedShopOverlay").classList.remove("show");
+  const visitId=shopVisitId;shopVisitId=null;
+  if(visitId){
+    const pending={visitId,at:shopStopAt,family:shopFamily()};
+    try{localStorage.setItem(SHOP_CLOSE_KEY,JSON.stringify(pending));}catch(error){}
+    try{
+      const result=await farmCommand({type:"shopClose",visitId,at:pending.at});
+      if(result.ok && readShopClose()?.visitId===visitId)localStorage.removeItem(SHOP_CLOSE_KEY);
+    }catch(error){}
+  }
+  shopClosing=false;shopStopAt=null;
+  if(message){el.hintText.textContent=message;pausedHintBackup=message;}
+  if(notice && !document.hidden){seedNode("seedShopOverlay").classList.add("show");seedNode("seedShopStatus").textContent=message;renderSeedShop();}
+  if(!resume){autoPaused=false;return;}
   if(!state.session?.current && state.session?.started){autoPaused=false;goNextOrFinish();}
   else if(state.session?.current && !isPaused && el.answerInput.disabled && !isOutOfOxygen()){renderRound(true);}
   else resumeFromModal();
-});
+}
+seedNode("closeSeedShopBtn").addEventListener("click",()=>{if(!farmBusy && !shopOpening)closeSeedShop();});
 async function farmCommand(command){
   command.opId=Date.now().toString(36)+Math.random().toString(36).slice(2);
   return typeof CloudSync!=="undefined"?CloudSync.farmAction(command):Farm.localAction(command);
 }
 async function performSeedAction(command){
-  if(farmBusy)return;farmBusy=true;farmActiveSeedId=command.seedId;
+  if(farmBusy || !shopAccess())return;
+  if(command.type==="plant"){command.shopVisitId=shopVisitId;command.shopAt=Date.now();}
+  farmBusy=true;farmActiveSeedId=command.seedId;
   farmFeedback={seedId:command.seedId,ok:true,message:"正在保存，请稍候…"};renderSeedShop();
   seedNode("seedShopStatus").textContent="正在保存…";
   let result;
@@ -812,7 +894,7 @@ function refreshFromFamilyCloud(){
   else{showStartScreen();el.startBtn.textContent=s.started?"继续学习":"开始学习";}
   renderOxygen();renderFarmStrip();renderSidebar();refreshHeaderStats();
   renderParentTable();renderLtmBox();renderSeedCatalog();
-  if(shopOpen){renderSeedShop();pauseForModal();}
+  if(shopOpen){renderSeedShop();pauseForModal();if(!shopOpening && !shopAccess())closeSeedShop("采购窗口已在其他设备打开或已结束。",false);}
   if(parentOpen){pauseForModal();el.parentOverlay.classList.add("show");}
 }
 if(typeof CloudSync!=="undefined"){
@@ -1122,6 +1204,7 @@ async function launchGame(){
     el.hintText.textContent="正在读取学习进度…";
     await CloudSync.start();
   }
+  if(readShopClose())await retryShopClose().catch(()=>false);
   safeInit();
   // 新设备第一次打开线上版时，直接把家庭码入口放到家长面前。
   if(typeof CloudSync!=="undefined" && !CloudSync.getPasscode() && typeof location!=="undefined" && !["localhost","127.0.0.1"].includes(location.hostname)){

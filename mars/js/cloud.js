@@ -14,6 +14,7 @@ const CloudSync = (()=>{
   const BACKUP_KEY=STORAGE_KEY+"_cloud_backup_history";
   const sessionId=Date.now().toString(36)+Math.random().toString(36).slice(2);
   const SDK_ROOT="https://www.gstatic.com/firebasejs/10.13.0/";
+  const CLIENT_VERSION="shoplimit-20261207-1";
   let db=null,ref=null,unsubscribe=null,sdkPromise=null;
   let ready=false,applying=false,busy=false,generation=0,revision=0,dirty=false,change=0,saveTimer=null;
   let remoteQueue=Promise.resolve(),archiveReady=false;
@@ -184,7 +185,7 @@ const CloudSync = (()=>{
         const snapshot=await tx.get(target),data=snapshot.exists?snapshot.data():null;
         if((Number(data?.revision)||0)!==base)throw new Error("cloud-conflict");
         const number=base+1;
-        tx.set(target,{game:"duoduo-v3",state:payload,revision:number,updatedAt:Date.now(),writer:sessionId});
+        tx.set(target,{game:"duoduo-v3",state:payload,revision:number,updatedAt:Date.now(),writer:sessionId,clientVersion:CLIENT_VERSION});
         return number;
       });
       if(stamp!==generation)return false;
@@ -203,8 +204,9 @@ const CloudSync = (()=>{
     }
   }
   function farmAction(command){
-    if(farmPromise)return Promise.resolve({ok:false,message:"上一笔种子操作正在保存，请稍候。"});
-    farmPromise=performFarmAction(command).finally(()=>{farmPromise=null;});return farmPromise;
+    const task=(farmPromise||Promise.resolve()).catch(()=>{}).then(()=>performFarmAction(command));
+    farmPromise=task;
+    return task.finally(()=>{if(farmPromise===task)farmPromise=null;});
   }
   async function performFarmAction(command){
     if(!getPasscode())return Farm.localAction(command);
@@ -228,7 +230,7 @@ const CloudSync = (()=>{
         const draft=clone(data.state),result=Farm.apply(draft,command);
         if(!result.ok || result.repeated)return {result};
         draft.updatedAt=Date.now();
-        const envelope={game:"duoduo-v3",state:draft,revision:base+1,updatedAt:Date.now(),writer:sessionId};
+        const envelope={game:"duoduo-v3",state:draft,revision:base+1,updatedAt:Date.now(),writer:sessionId,clientVersion:CLIENT_VERSION};
         tx.set(target,envelope);return {result,envelope};
       });
       committed=done.envelope||null;
@@ -280,7 +282,7 @@ const CloudSync = (()=>{
         data=await db.runTransaction(async tx=>{
           const current=await tx.get(target);
           if(current.exists)return current.data();
-          const initial={game:"duoduo-v3",state:candidate,revision:1,updatedAt:Date.now(),writer:sessionId};
+          const initial={game:"duoduo-v3",state:candidate,revision:1,updatedAt:Date.now(),writer:sessionId,clientVersion:CLIENT_VERSION};
           tx.set(target,initial);return initial;
         });
         if(!valid(data.state))throw new Error("invalid-cloud-save");

@@ -530,6 +530,60 @@ function claimHarvest(key){
   reward.claimed=true;state.base.coins+=reward.coins;saveState();return reward.coins;
 }
 
+/* 每个家庭每日采购五分钟。一次只保留一个活动窗口，短租约防止崩溃后继续计时。 */
+const ShopTime=(()=>{
+  const LIMIT=300000,LEASE=15000;
+  function validZone(zone){try{new Intl.DateTimeFormat("en",{timeZone:zone}).format(0);return typeof zone==="string";}catch{return false;}}
+  function localZone(){return Intl.DateTimeFormat().resolvedOptions().timeZone||"UTC";}
+  function parts(at,zone){return Object.fromEntries(new Intl.DateTimeFormat("en-CA",{timeZone:zone,year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"}).formatToParts(at).filter(p=>p.type!=="literal").map(p=>[p.type,p.value]));}
+  function dayAt(at,zone){const p=parts(at,zone);return p.year+"-"+p.month+"-"+p.day;}
+  function midnight(at,zone){
+    const p=parts(at,zone),target=Date.UTC(+p.year,+p.month-1,+p.day);let guess=target;
+    for(let i=0;i<3;i++){const q=parts(guess,zone);guess+=target-Date.UTC(+q.year,+q.month-1,+q.day,+q.hour,+q.minute,+q.second);}
+    return guess;
+  }
+  function budget(data,at,zone){
+    if(!data.shopTime)data.shopTime={version:1,timeZone:validZone(zone)?zone:localZone(),day:"",usedMs:0,active:null};
+    const b=data.shopTime;
+    if(!validZone(b.timeZone))b.timeZone=localZone();
+    const day=dayAt(at,b.timeZone);b.usedMs=Math.min(LIMIT,Math.max(0,Number(b.usedMs)||0));
+    if(!b.day || day>b.day){b.day=day;b.usedMs=0;if(b.active)b.active.from=Math.max(b.active.from,midnight(at,b.timeZone));}
+    return b;
+  }
+  function settle(b,at){
+    const a=b.active;if(!a)return;
+    const end=Math.max(a.from,Math.min(at,a.expiresAt));
+    b.usedMs=Math.min(LIMIT,b.usedMs+Math.max(0,end-a.from));a.from=end;
+  }
+  function info(data,at=Date.now()){
+    const copy={shopTime:data.shopTime?JSON.parse(JSON.stringify(data.shopTime)):null};
+    const b=budget(copy,at);settle(b,at);
+    return {day:b.day,timeZone:b.timeZone,usedMs:b.usedMs,remainingMs:Math.max(0,LIMIT-b.usedMs),active:b.active,
+      live:!!b.active && at<b.active.expiresAt && b.usedMs<LIMIT};
+  }
+  function apply(data,command,now=Date.now()){
+    const at=command.type==="shopOpen"?now:Math.min(now,Number.isFinite(command.at)?command.at:now);
+    const b=budget(data,at,command.timeZone),id=command.visitId;
+    if(typeof id!=="string" || !id || id.length>100)return {ok:false,message:"采购时间记录无效"};
+    if(command.type!=="shopOpen" && b.active?.id!==id)return {ok:true,allowed:false,message:"采购窗口已结束或已在其他设备打开"};
+    const expired=b.active && at>=b.active.expiresAt;settle(b,at);
+    if(command.type==="shopClose"){b.active=null;return {ok:true,allowed:false,remainingMs:LIMIT-b.usedMs};}
+    if(b.usedMs>=LIMIT){b.active=null;return {ok:true,allowed:false,remainingMs:0,message:"今天的5分钟采购时间已用完，明天再来"};}
+    if(expired && command.type!=="shopOpen"){b.active=null;return {ok:true,allowed:false,message:"采购连接已暂停，请重新打开商店"};}
+    b.active={id,from:Math.max(at,b.active?.from||0),expiresAt:at+LEASE};
+    return {ok:true,allowed:true,remainingMs:LIMIT-b.usedMs,day:b.day};
+  }
+  function authorize(data,command,now=Date.now()){
+    if(!data.shopTime)return {ok:true}; // 保留既有存档和历史操作兼容；新版入口必先登记访问。
+    const at=Math.min(now,Number.isFinite(command.shopAt)?command.shopAt:now),b=budget(data,at);
+    if(b.active?.id!==command.shopVisitId)return {ok:false,message:"请重新打开种子商店后采购"};
+    settle(b,at);
+    if(b.usedMs>=LIMIT || at>=b.active.expiresAt)return {ok:false,message:"采购时间已结束，请重新查看今日剩余时间"};
+    return {ok:true};
+  }
+  return {LIMIT,LEASE,localZone,dayAt,info,apply,authorize};
+})();
+
 /* 所有付费动作先在独立副本上验证，再一次提交；收获结果与到账记录同存。 */
 const Farm = (()=>{
   const copy=value=>JSON.parse(JSON.stringify(value));
@@ -549,6 +603,7 @@ const Farm = (()=>{
   function roll(){return Math.floor(Math.random()*20)+1;}
   function apply(data,command){
     const fail=message=>({ok:false,message});
+    if(["shopOpen","shopHeartbeat","shopClose"].includes(command.type))return ShopTime.apply(data,command);
     const catalog=SeedCatalog.current(data);
     if(!catalog.purchaseEnabled && command.type!=="harvest")return fail("种子商店暂未开放");
     const farm=ensure(data);
@@ -556,6 +611,7 @@ const Farm = (()=>{
     if(command.opId && previous)return {...previous.result,repeated:true};
     let result;
     if(command.type==="plant"){
+      const permission=ShopTime.authorize(data,command);if(!permission.ok)return permission;
       const seed=catalog.items.find(item=>item.id===command.seedId),word=data.wordBank[command.wordId];
       if(!seed)return fail("种子不存在");
       if(!word || !data.session?.plan.includes(command.wordId) || word.progress>=2)return fail("请选择今天尚未出苗的花盆");

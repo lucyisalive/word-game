@@ -69,3 +69,6 @@ header{flex:none;min-height:76px;display:flex;align-items:center;justify-content
 #meaningRow{display:contents}.promptArea[data-sentence="true"] #meaningRow{display:flex;align-items:center;gap:8px;min-width:0}.promptArea[data-sentence="true"] #meaningBadge{font-size:clamp(20px,2vw,30px);max-height:66px;min-width:0}#sentenceTag{flex:none;font-size:12px;line-height:1.5;padding:1px 6px;border:1px solid #799b9c;border-radius:4px;color:#c4dfd8;background:#32494a}#sentenceFormatHint{margin-top:6px;font-size:12px;line-height:1.55;color:#c0cfca;overflow-wrap:anywhere}#sentenceTag[hidden],#sentenceFormatHint[hidden]{display:none!important}@media(max-width:700px){.promptArea[data-sentence="true"]{flex-wrap:wrap;gap:4px 12px}.promptArea[data-sentence="true"] #meaningRow{flex:1}.promptArea[data-sentence="true"] #sentenceFormatHint{flex-basis:100%;margin-top:0}}
 
 @media(max-width:700px){#stage[data-sentence="true"]{--consoleH:280px}}
+#shopTimeLabel{position:sticky;top:0;z-index:2;margin:0 0 14px;padding:10px 12px;background:#152932;color:#f3cf83;border:1px solid #60747a;border-radius:6px;font-size:16px;font-variant-numeric:tabular-nums}
+#seedShopGrid[hidden],#seedPlantSection[hidden],#seedHarvestHistory[hidden]{display:none!important}
+#lowBankBanner{pointer-events:none}
