@@ -530,9 +530,9 @@ function claimHarvest(key){
   reward.claimed=true;state.base.coins+=reward.coins;saveState();return reward.coins;
 }
 
-/* 每个家庭每日采购五分钟。一次只保留一个活动窗口，短租约防止崩溃后继续计时。 */
+/* 每个家庭每日采购八分钟。一次只保留一个活动窗口，短租约防止崩溃后继续计时。 */
 const ShopTime=(()=>{
-  const LIMIT=300000,LEASE=15000;
+  const LIMIT=480000,LEASE=15000;
   function validZone(zone){try{new Intl.DateTimeFormat("en",{timeZone:zone}).format(0);return typeof zone==="string";}catch{return false;}}
   function localZone(){return Intl.DateTimeFormat().resolvedOptions().timeZone||"UTC";}
   function parts(at,zone){return Object.fromEntries(new Intl.DateTimeFormat("en-CA",{timeZone:zone,year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"}).formatToParts(at).filter(p=>p.type!=="literal").map(p=>[p.type,p.value]));}
@@ -568,7 +568,7 @@ const ShopTime=(()=>{
     if(command.type!=="shopOpen" && b.active?.id!==id)return {ok:true,allowed:false,message:"采购窗口已结束或已在其他设备打开"};
     const expired=b.active && at>=b.active.expiresAt;settle(b,at);
     if(command.type==="shopClose"){b.active=null;return {ok:true,allowed:false,remainingMs:LIMIT-b.usedMs};}
-    if(b.usedMs>=LIMIT){b.active=null;return {ok:true,allowed:false,remainingMs:0,message:"今天的5分钟采购时间已用完，明天再来"};}
+    if(b.usedMs>=LIMIT){b.active=null;return {ok:true,allowed:false,remainingMs:0,message:"今天的8分钟采购时间已用完，明天再来"};}
     if(expired && command.type!=="shopOpen"){b.active=null;return {ok:true,allowed:false,message:"采购连接已暂停，请重新打开商店"};}
     b.active={id,from:Math.max(at,b.active?.from||0),expiresAt:at+LEASE};
     return {ok:true,allowed:true,remainingMs:LIMIT-b.usedMs,day:b.day};

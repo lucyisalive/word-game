@@ -708,7 +708,7 @@ function startShopClock(){
     renderShopClock();
     if(!shopAccess()){
       const exhausted=ShopTime.info(state).remainingMs<=0;
-      closeSeedShop(exhausted?"今天的5分钟采购时间已用完，明天再来。":"采购连接已暂停，请重新打开商店。",false,true);return;
+      closeSeedShop(exhausted?"今天的8分钟采购时间已用完，明天再来。":"采购连接已暂停，请重新打开商店。",false,true);return;
     }
     if(Date.now()-lastHeartbeat>=5000 && !shopHeartbeatBusy){
       lastHeartbeat=Date.now();shopHeartbeatBusy=true;
@@ -782,7 +782,7 @@ async function openSeedShop(){
   shopOpening=false;
   if(shopStopAt!==null || document.hidden){await closeSeedShop("采购已暂停，重新打开商店可继续。",false);return;}
   if(!result.ok || !result.allowed){
-    shopVisitId=null;seedNode("seedShopStatus").textContent=result.message||"今天的5分钟采购时间已用完，明天再来。";
+    shopVisitId=null;seedNode("seedShopStatus").textContent=result.message||"今天的8分钟采购时间已用完，明天再来。";
   }else{seedNode("seedShopStatus").textContent="";startShopClock();}
   renderSeedShop();
 }
