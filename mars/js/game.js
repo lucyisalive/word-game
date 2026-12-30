@@ -157,7 +157,12 @@ function restructurePracticeUnits(original,edits,{version,now=Date.now(),day=tod
   });
   const masteredSources=new Map();
   for(const {source,units} of sources)if(!source.practiceArchive && source.progress>=3){
-    for(const unit of units){const k=key(unit.word),ids=masteredSources.get(k)||[];ids.push(source.id);masteredSources.set(k,ids);}
+    const tokens=text=>key(text).match(/[a-z]+(?:'[a-z]+)*/g)||[],known=new Set(tokens(source.word));
+    for(const unit of units){
+      // playing→play、story→stories 等变形要重新测，不能凭原长题判为已会。
+      if(!tokens(unit.word).every(token=>known.has(token)))continue;
+      const k=key(unit.word),ids=masteredSources.get(k)||[];ids.push(source.id);masteredSources.set(k,ids);
+    }
   }
   const seenReused=new Set(),newlyRetired=new Set();
   for(const {source,units} of sources){
