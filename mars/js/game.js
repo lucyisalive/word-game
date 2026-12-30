@@ -51,7 +51,7 @@ function parentSupplyOxygen(){
 
 function returnCurrentToQueue(){
   const s=state.session,t=s.current;
-  if(t && state.wordBank[t.wordId] && !state.wordBank[t.wordId].needsExplanation && state.wordBank[t.wordId].progress<3 && !s.learnQueue.includes(t.wordId)) s.learnQueue.unshift(t.wordId);
+  if(t && practiceEnabled(state.wordBank[t.wordId]) && !state.wordBank[t.wordId].needsExplanation && state.wordBank[t.wordId].progress<3 && !s.learnQueue.includes(t.wordId)) s.learnQueue.unshift(t.wordId);
   s.current=null;
 }
 
@@ -139,6 +139,83 @@ function importWords(items){
 
 
 
+// 经家长确认的逐条整理方案。只生成独立副本，调用方须备份并按云端版本提交。
+function restructurePracticeUnits(original,edits,{version,now=Date.now(),day=todayStr()}={}){
+  if(!version || !Array.isArray(edits))throw Error("invalid-practice-plan");
+  const data=JSON.parse(JSON.stringify(original)),words=data.wordBank;
+  const key=text=>String(text).trim().replace(/’/g,"'").replace(/\s+/g," ").toLowerCase();
+  const byWord=new Map(Object.values(words).map(w=>[key(w.word),w]));
+  const retiring=new Set(edits.map(row=>key(row.original)));
+  const report={version,added:[],reused:[],retired:[],seedTransfers:[],seedRefunds:[],inherited:[]};
+  const sources=edits.map(row=>{
+    const source=byWord.get(key(row.original));if(!source)throw Error("missing-original: "+row.original);
+    if(!row.units?.length)throw Error("empty-practice-units");
+    for(const unit of row.units){
+      if(typeof unit.word!=="string" || !unit.word.trim() || unit.word.trim().split(/\s+/).length>3 || typeof unit.meaning!=="string" || !unit.meaning.trim() || retiring.has(key(unit.word)))throw Error("invalid-practice-unit");
+    }
+    return {source,units:row.units};
+  });
+  const masteredSources=new Map();
+  for(const {source,units} of sources)if(!source.practiceArchive && source.progress>=3){
+    for(const unit of units){const k=key(unit.word),ids=masteredSources.get(k)||[];ids.push(source.id);masteredSources.set(k,ids);}
+  }
+  const seenReused=new Set(),newlyRetired=new Set();
+  for(const {source,units} of sources){
+    if(source.practiceArchive)continue;
+    const targets=units.map(unit=>{
+      const k=key(unit.word);let target=byWord.get(k);
+      if(target){
+        if(target.practiceArchive)throw Error("target-is-archived");
+        if(!seenReused.has(target.id) && !report.added.includes(target.id)){report.reused.push(target.id);seenReused.add(target.id);}
+      }else{
+        let id="unit_"+k.replace(/[^a-z0-9]/g,"");while(words[id])id+="_";
+        const inherited=masteredSources.get(k)||[];
+        target=ensureWordRules({id,word:unit.word.trim(),meaning:unit.meaning.trim(),syllables:applyWordCasing(unit.word,autoSplitSyllables(unit.word)),source:"custom",progress:inherited.length?3:0,
+          needsExplanation:false,wrongTotal:0,lastPracticed:null,addedDate:day,priorityDate:null,createdFromPracticeUnits:version});
+        if(inherited.length){target.masteryInheritedFrom=inherited.slice();report.inherited.push(id);}
+        words[id]=target;byWord.set(k,target);report.added.push(id);
+      }
+      return target;
+    });
+    source.practiceArchive={version,retiredAt:now,replacements:[...new Set(targets.map(w=>w.id))]};
+    newlyRetired.add(source.id);report.retired.push(source.id);
+    const plant=data.farm?.plants?.[source.id];
+    const pending=id=>(data.harvestRewards||[]).some(r=>r.wordId===id && !r.claimed);
+    if(plant && !plant.harvested && source.progress<3 && !pending(source.id)){
+      source.practiceArchive.originalPlant=JSON.parse(JSON.stringify(plant));
+      const target=targets.find(w=>w.progress<3 && !pending(w.id) && (!data.farm.plants[w.id] || data.farm.plants[w.id].harvested));
+      if(target){
+        data.farm.plants[target.id]={...plant,cycle:(target.harvestCycle||0)+1};
+        source.practiceArchive.plantTransferredTo=target.id;
+        report.seedTransfers.push({from:source.id,to:target.id,seedId:plant.seed.id,deposit:plant.deposit||0});
+      }else{
+        // 替代小题都已掌握时，退回原种子款和仍暂存的备用金，不生成库存。
+        const refund=plant.seed.price+(plant.deposit||0);
+        if(!Number.isSafeInteger(refund) || refund<0)throw Error("invalid-plant-refund");
+        data.base.coins+=refund;
+        source.practiceArchive.seedRefund={seedId:plant.seed.id,amount:refund};
+        report.seedRefunds.push({from:source.id,seedId:plant.seed.id,amount:refund});
+      }
+      delete data.farm.plants[source.id];
+    }
+  }
+  const s=data.session;
+  if(s && newlyRetired.size){
+    const active=id=>practiceEnabled(words[id]);
+    s.learnQueue=(s.learnQueue||[]).filter(active);s.ltmQueue=(s.ltmQueue||[]).filter(active);
+    s.pendingRecheck=(s.pendingRecheck||[]).filter(row=>active(row.wordId));
+    if(s.current && !active(s.current.wordId)){
+      words[s.current.wordId].practiceArchive.lastTask=JSON.parse(JSON.stringify(s.current));s.current=null;
+    }
+    const done=new Set((s.log||[]).filter(row=>["passed","practiced","needsExplanation"].includes(row.result)).map(row=>row.wordId));
+    const before=s.plan.length;
+    s.plan=s.plan.filter(id=>active(id) || done.has(id) || (data.harvestRewards||[]).some(r=>r.wordId===id && !r.claimed));
+    s.totalWords=Math.max(s.doneCount||0,s.totalWords-(before-s.plan.length));
+  }
+  return {data,report};
+}
+
+
 /* ---------------------------------------------------------------------------
    📦 从旧版《单词默写闯关》搬家
 
@@ -220,7 +297,7 @@ function migrateFromLegacy(legacy){
     const fresh=buildDailySession();
     const sameDay=previous && previous.date===today;
     const active=sameDay && (previous.started || previous.current || previous.log.length || previous.sequence.length);
-    const available=id=>state.wordBank[id] && state.wordBank[id].progress<3 && !state.wordBank[id].needsExplanation;
+    const available=id=>practiceEnabled(state.wordBank[id]) && state.wordBank[id].progress<3 && !state.wordBank[id].needsExplanation;
     if(!active){
       if(sameDay){for(const field of [])fresh[field]=previous[field];}
       state.session=fresh;
@@ -237,7 +314,7 @@ function migrateFromLegacy(legacy){
     }
     const audits=[...(previous?.ltmQueue||[]),...(oldSession.ltmQueue||[]),...(legacy.priorityReviewQueue||[])];
     if(oldSession.current?.type==="ltm")audits.push(oldSession.current.wordId);
-    state.session.ltmQueue=[...new Set(audits.map(id=>idMap[id]||id))].filter(id=>state.wordBank[id]?.progress>=3);
+    state.session.ltmQueue=[...new Set(audits.map(id=>idMap[id]||id))].filter(id=>practiceEnabled(state.wordBank[id]) && state.wordBank[id].progress>=3);
     const all=Object.values(state.wordBank),sourceWords=entries.map(([,w])=>w);
     const report={added,merged,progressKept,skipped:Object.keys(legacy.wordBank).length-entries.length,total:all.length,mastered:all.filter(w=>w.progress>=3).length,inProgress:all.filter(w=>w.progress<3).length,needsHelp:all.filter(w=>w.needsExplanation).length,sourceTotal:entries.length,sourceMastered:sourceWords.filter(w=>Number(w.progress)>=3).length,historyDays:(legacy.wallet?.trophies||[]).length};
     state.legacyImport={source:"单词游戏 旧版本",sourceUpdatedAt:legacy.updatedAt||null,importedAt:Date.now(),backupKey,report,idMap,session:JSON.parse(JSON.stringify(oldSession)),practiceHistory:JSON.parse(JSON.stringify(legacy.wallet?.trophies||[]))};
@@ -253,7 +330,7 @@ function migrateFromLegacy(legacy){
    --------------------------------------------------------------------------- */
 
 function bankStats(){
-  const all = Object.values(state.wordBank);
+  const all = Object.values(state.wordBank).filter(practiceEnabled);
   return {
     total: all.length,
     mastered: all.filter(w=>w.progress>=3).length,

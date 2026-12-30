@@ -214,8 +214,8 @@ function renderRound(fromCloud=false){
   const s = state.session;
   const task = s.current;
   const word = state.wordBank[task.wordId];
-  if(!word){
-    // 这个任务指向的词已经不在词库里了 —— 别为一个坏词把整页搞崩，跳过就是
+  if(!practiceEnabled(word)){
+    // 已留档的原句与不存在的词不再出题 —— 别为一个坏词把整页搞崩，跳过就是
     console.warn("跳过一个找不到的单词任务：", task);
     s.current = null;
     saveState();
@@ -599,7 +599,7 @@ el.extendBtn.addEventListener("click", ()=>{
    ============================================================================ */
 
 function renderSidebar(){
-  const list = Object.values(state.wordBank).filter(w=>w.needsExplanation);
+  const list = Object.values(state.wordBank).filter(w=>practiceEnabled(w) && w.needsExplanation);
   el.errorList.innerHTML = "";
   el.errorEmpty.style.display = list.length ? "none" : "block";
   list.forEach(w=>{
@@ -628,7 +628,7 @@ function renderSidebar(){
 
 // 长时记忆箱：确认掌握过 3 天的词。家长点「安排抽查」会插一道单次抽查。
 function renderLtmBox(){
-  const list = Object.values(state.wordBank).filter(w=>w.progress>=3)
+  const list = Object.values(state.wordBank).filter(w=>practiceEnabled(w) && w.progress>=3)
                      .sort((a,b)=>a.word.localeCompare(b.word));
   el.ltmList.innerHTML = "";
   el.ltmEmpty.style.display = list.length ? "none" : "block";
@@ -757,7 +757,7 @@ function renderSeedShop(){
     let eligible=0;
     (state.session?.plan||[]).forEach((id,index)=>{
       const word=state.wordBank[id],planted=state.farm?.plants?.[id];
-      if(!word || word.progress>=2 || (planted && !planted.harvested))return;
+      if(!practiceEnabled(word) || word.progress>=2 || (planted && !planted.harvested))return;
       eligible++;const button=document.createElement("button");button.className="smallBtn";button.textContent=String(index+1).padStart(2,"0")+"号花盆 · "+cost.total+" 多多钱";button.disabled=farmBusy || state.base.coins<cost.total;
       button.addEventListener("click",()=>performSeedAction({type:"plant",wordId:id,seedId:selected.id}));choices.appendChild(button);
     });
@@ -1056,10 +1056,28 @@ function adjustSyllables(wordId){
   renderParentTable();
 }
 
+function renderPracticeArchive(){
+  const list=document.getElementById("practiceArchiveList"),summary=document.getElementById("practiceArchiveSummary");
+  if(!list || !summary)return;
+  list.innerHTML="";
+  const archived=Object.values(state.wordBank).filter(w=>w.practiceArchive).sort((a,b)=>a.word.localeCompare(b.word));
+  summary.textContent="已整理原文（"+archived.length+"）";
+  for(const word of archived){
+    const li=document.createElement("li"),text=document.createElement("p");
+    text.textContent=word.word+"（"+word.meaning+"） · 原进度 "+word.progress+"星";
+    const units=document.createElement("p");units.textContent="现在练："+word.practiceArchive.replacements.map(id=>state.wordBank[id]).filter(Boolean).map(w=>w.word+"（"+w.meaning+"）").join("；");
+    li.append(text,units);
+    if(word.practiceArchive.plantTransferredTo){const note=document.createElement("p");note.textContent="原种子已转到："+(state.wordBank[word.practiceArchive.plantTransferredTo]?.word||"");li.appendChild(note);}
+    if(word.practiceArchive.seedRefund){const note=document.createElement("p");note.textContent="原种子款和备用金已退回 "+word.practiceArchive.seedRefund.amount+" 多多钱。";li.appendChild(note);}
+    list.appendChild(li);
+  }
+}
+
 function renderParentTable(){
+  renderPracticeArchive();
   el.wordTableBody.innerHTML = "";
   // 已掌握的词在「长时记忆箱子」那一节，这张表专门放还在进行中的
-  Object.values(state.wordBank).filter(w=>w.progress<3)
+  Object.values(state.wordBank).filter(w=>practiceEnabled(w) && w.progress<3)
     .sort((a,b)=>(b.wrongTotal||0)-(a.wrongTotal||0) || a.word.localeCompare(b.word)).forEach(w=>{
     const tr = document.createElement("tr");
     const dots = [0,1,2].map(i=>`<span class="dot ${i<w.progress?"on":""}"></span>`).join("");

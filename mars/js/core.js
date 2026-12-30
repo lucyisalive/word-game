@@ -6,6 +6,7 @@
    ============================================================================ */
 
 let state = null;
+function practiceEnabled(word){return !!word && !word.practiceArchive;}
 
 function todayStr(){
   const d = new Date();
@@ -86,11 +87,24 @@ function ensureBase(){
 }
 
 /* ---------------- 朗读 ---------------- */
+function speechTextFor(text){
+  return String(text||"").replace(/\bsb\b\.?/gi,"somebody").replace(/\bsth\b\.?/gi,"something")
+    .replace(/\u2026|\.{3,}/g," ").replace(/\s+/g," ").trim();
+}
+function englishVoiceFor(voices){
+  const english=voices.filter(v=>/^en(?:-|_)/i.test(v.lang));
+  // 选正常朗读声音，避免系统中的机器人、动物、唱歌等特效声音。
+  const natural=english.filter(v=>!/(albert|bad news|bahh|bells|boing|bubbles|cellos|wobble|fred|good news|hysterical|jester|organ|trinoids|whisper|zarvox)/i.test(v.name));
+  return natural.find(v=>/^en[-_]US$/i.test(v.lang) && /samantha|alex|ava|allison|google.*english|microsoft.*(aria|jenny|guy)/i.test(v.name))
+    || natural.find(v=>/^en[-_]US$/i.test(v.lang)) || natural.find(v=>/^en[-_]GB$/i.test(v.lang)) || natural[0] || null;
+}
 function speak(text,onComplete){
   if(!("speechSynthesis" in window)){if(onComplete)onComplete();return;}
   window.speechSynthesis.cancel();
-  const u = new SpeechSynthesisUtterance(text);
-  u.lang = "en-US"; u.rate = 0.85;
+  const u = new SpeechSynthesisUtterance(speechTextFor(text));
+  const voice=englishVoiceFor(window.speechSynthesis.getVoices?.()||[]);
+  if(voice)u.voice=voice;
+  u.lang = voice?.lang||"en-US"; u.rate = 0.85;
   if(onComplete){let done=false;const finish=()=>{if(done)return;done=true;onComplete();};u.onend=finish;u.onerror=finish;}
   window.speechSynthesis.speak(u);
 }
@@ -393,7 +407,7 @@ function migrateRulesV3(originalRaw){
   saveState();
 }
 function buildDailySession(){
-  const today=todayStr(),words=Object.values(state.wordBank).filter(w=>w.progress<3 && !w.needsExplanation);
+  const today=todayStr(),words=Object.values(state.wordBank).filter(w=>practiceEnabled(w) && w.progress<3 && !w.needsExplanation);
   words.sort((a,b)=>Number(!!b.lastPracticed)-Number(!!a.lastPracticed)
     || Number(b.priorityDate===today)-Number(a.priorityDate===today)
     || (a.lastPracticed||"").localeCompare(b.lastPracticed||""));
@@ -407,7 +421,7 @@ function ensureTodaySession(){
     const previous=state.session,audits=previous?(previous.ltmQueue||[]).slice():[];
     if(previous && previous.current && previous.current.type==="ltm") audits.unshift(previous.current.wordId);
     state.session=buildDailySession();
-    state.session.ltmQueue=[...new Set(audits)].filter(id=>state.wordBank[id] && state.wordBank[id].progress>=3);
+    state.session.ltmQueue=[...new Set(audits)].filter(id=>practiceEnabled(state.wordBank[id]) && state.wordBank[id].progress>=3);
     saveState();
   }
 }
@@ -418,14 +432,14 @@ function taskForWord(id){
 }
 function borrowExtraWord(s){
   const touched=new Set([...s.plan,...s.sequence,...s.ltmQueue]);
-  return Object.values(state.wordBank).find(w=>!touched.has(w.id) && w.progress<3 && !w.needsExplanation && w.firstTestDate!==todayStr())||null;
+  return Object.values(state.wordBank).find(w=>practiceEnabled(w) && !touched.has(w.id) && w.progress<3 && !w.needsExplanation && w.firstTestDate!==todayStr())||null;
 }
 function pickNextTask(s){
-  s.pendingRecheck=s.pendingRecheck.filter(p=>state.wordBank[p.wordId] && !state.wordBank[p.wordId].needsExplanation);
+  s.pendingRecheck=s.pendingRecheck.filter(p=>practiceEnabled(state.wordBank[p.wordId]) && !state.wordBank[p.wordId].needsExplanation);
   const i=s.pendingRecheck.findIndex(p=>s.sequence.length-p.registeredAt>=CONFIG.recheckGap);
   if(i>=0) return {wordId:s.pendingRecheck.splice(i,1)[0].wordId,type:"recheck"};
-  while(s.ltmQueue.length){const id=s.ltmQueue.shift();if(state.wordBank[id] && state.wordBank[id].progress>=3) return {wordId:id,type:"ltm"};}
-  while(s.learnQueue.length){const id=s.learnQueue.shift(),w=state.wordBank[id];if(w && w.progress<3 && !w.needsExplanation) return taskForWord(id);}
+  while(s.ltmQueue.length){const id=s.ltmQueue.shift();if(practiceEnabled(state.wordBank[id]) && state.wordBank[id].progress>=3) return {wordId:id,type:"ltm"};}
+  while(s.learnQueue.length){const id=s.learnQueue.shift(),w=state.wordBank[id];if(practiceEnabled(w) && w.progress<3 && !w.needsExplanation) return taskForWord(id);}
   if(s.pendingRecheck.length){
     const borrowed=borrowExtraWord(s);
     if(borrowed){s.plan.push(borrowed.id);s.totalWords++;return taskForWord(borrowed.id);}
@@ -439,6 +453,7 @@ function expectedAnswerFor(t){const w=state.wordBank[t.wordId];return isPartialR
 // 只用于出题提示，不改家长录入的大小写、标点或判分。
 function sentenceInfoFor(entry){
   const text=String(entry?.word||"").trim();
+  if(/^\d{1,2}(?::\d{2})?\s*[ap]\.?m\.?$/i.test(text))return null;
   if(!text || /^(?:(?:[a-z]\.){2,}|(?:mr|mrs|ms|dr|prof|sr|jr|st|etc|vs)\.)$/i.test(text))return null;
   const tokens=text.match(/[a-z]+(?:['’][a-z]+)*/gi)||[];
   if(!tokens.length)return null;
@@ -614,7 +629,7 @@ const Farm = (()=>{
       const permission=ShopTime.authorize(data,command);if(!permission.ok)return permission;
       const seed=catalog.items.find(item=>item.id===command.seedId),word=data.wordBank[command.wordId];
       if(!seed)return fail("种子不存在");
-      if(!word || !data.session?.plan.includes(command.wordId) || word.progress>=2)return fail("请选择今天尚未出苗的花盆");
+      if(!practiceEnabled(word) || !data.session?.plan.includes(command.wordId) || word.progress>=2)return fail("请选择今天尚未出苗的花盆");
       if(farm.plants[command.wordId] && !farm.plants[command.wordId].harvested)return fail("这个花盆已经种过了");
       const cost=quote(data,seed.id),deposit=cost.deposit;
       if(data.base.coins<cost.total)return fail("多多钱不足，还差 "+(cost.total-data.base.coins)+(deposit?"（含60修盆备用金）":""));
@@ -659,7 +674,7 @@ const Farm = (()=>{
   return {apply,localAction,roll,quote};
 })();
 function extendSession(count){
-  const s=state.session,touched=new Set([...s.plan,...s.sequence]),words=Object.values(state.wordBank).filter(w=>w.progress<3 && !w.needsExplanation && !touched.has(w.id) && w.firstTestDate!==todayStr());
+  const s=state.session,touched=new Set([...s.plan,...s.sequence]),words=Object.values(state.wordBank).filter(w=>practiceEnabled(w) && w.progress<3 && !w.needsExplanation && !touched.has(w.id) && w.firstTestDate!==todayStr());
   words.sort((a,b)=>Number(!!b.lastPracticed)-Number(!!a.lastPracticed));const ids=words.slice(0,count).map(w=>w.id);
   if(!ids.length) return false;s.learnQueue.push(...ids);s.plan.push(...ids);s.totalWords+=ids.length;saveState();return true;
 }
