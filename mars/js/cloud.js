@@ -14,16 +14,60 @@ const CloudSync = (()=>{
   const BACKUP_KEY=STORAGE_KEY+"_cloud_backup_history";
   const sessionId=Date.now().toString(36)+Math.random().toString(36).slice(2);
   const SDK_ROOT="https://www.gstatic.com/firebasejs/10.13.0/";
-  const CLIENT_VERSION="phrases-20261230-2";
+  const CLIENT_VERSION="auto-day-20261231-1";
   let db=null,ref=null,unsubscribe=null,sdkPromise=null;
   let ready=false,applying=false,busy=false,generation=0,revision=0,dirty=false,change=0,saveTimer=null;
   let remoteQueue=Promise.resolve(),archiveReady=false;
   let uploadPromise=null,farmPromise=null;
+  let connectPromise=null,connectingPass="",rememberedPass="",deviceDbPromise=null,deviceSaveQueue=Promise.resolve();
   let remoteHandler=null,statusHandler=null,status={phase:"local",text:"尚未连接家庭码，进度保存在本机。",connected:false};
   const clone=value=>JSON.parse(JSON.stringify(value));
-  function getPasscode(){try{return localStorage.getItem(PASSCODE_KEY)||"";}catch{return "";}}
+  function getPasscode(){try{return localStorage.getItem(PASSCODE_KEY)||rememberedPass;}catch{return rememberedPass;}}
   function readMeta(){try{return JSON.parse(localStorage.getItem(META_KEY))||{};}catch{return {};}}
-  function writeMeta(){if(ref)localStorage.setItem(META_KEY,JSON.stringify({docId:ref.id,revision,dirty}));}
+  function writeMeta(){if(ref){
+    const meta={docId:ref.id,revision,dirty};localStorage.setItem(META_KEY,JSON.stringify(meta));
+    const passcode=getPasscode();
+    if(passcode && documentId(passcode)===ref.id)rememberDevice({id:"family",passcode,meta,localUpdatedAt:state?.updatedAt??null});
+  }}
+  function deviceDb(){
+    if(!window.indexedDB)return Promise.reject(new Error("device-settings-unavailable"));
+    if(!deviceDbPromise)deviceDbPromise=new Promise((resolve,reject)=>{
+      const request=window.indexedDB.open("duoduo-device-settings",1);
+      request.onupgradeneeded=()=>request.result.createObjectStore("connection",{keyPath:"id"});
+      request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);request.onblocked=()=>reject(new Error("device-settings-blocked"));
+    }).catch(error=>{deviceDbPromise=null;throw error;});
+    return deviceDbPromise;
+  }
+  function rememberDevice(record){
+    deviceSaveQueue=deviceSaveQueue.catch(()=>{}).then(async()=>{
+      const db=await deviceDb();
+      await new Promise((resolve,reject)=>{
+        const tx=db.transaction("connection","readwrite");tx.objectStore("connection").put(record);
+        tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);tx.onerror=()=>{};
+      });
+    }).catch(()=>{});
+  }
+  async function restoreRememberedConnection(){
+    try{
+      await deviceSaveQueue;
+      const db=await deviceDb();
+      const record=await new Promise((resolve,reject)=>{
+        const tx=db.transaction("connection","readonly"),request=tx.objectStore("connection").get("family");
+        request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);
+      });
+      const existing=getPasscode();
+      if(!existing && typeof record?.passcode==="string"){
+        rememberedPass=record.passcode;
+        try{localStorage.setItem(PASSCODE_KEY,rememberedPass);}catch(error){}
+      }
+      const pass=getPasscode();
+      if(pass && record?.passcode===pass && record.meta?.docId===documentId(pass) && !readMeta().docId && localStorage.getItem(STORAGE_KEY) && hasLocalWork(state)){
+        // 主存档比记住的连接记录更新时，一律当作未同步，不能被云端覆盖。
+        const meta={...record.meta,dirty:!!record.meta.dirty || (state?.updatedAt??null)!==record.localUpdatedAt};
+        localStorage.setItem(META_KEY,JSON.stringify(meta));
+      }
+    }catch(error){} // 仍可使用原localStorage记录；设备备份失败不清除已连接家庭码。
+  }
   function emit(phase,text){status={phase,text,connected:!!ref};if(statusHandler)statusHandler({...status});}
   function passcodeToDocId(passcode){
     let hash=0xcbf29ce484222325n;
@@ -133,7 +177,7 @@ const CloudSync = (()=>{
       :"暂时无法连接云端，进度保存在本机，联网后重试。");
   }
   function hasLocalWork(data){
-    return (data.base?.coins||0)>0 || (data.session?.log||[]).length>0 || Object.values(data.wordBank||{}).some(w=>w.source==="custom" || w.progress>0 || w.lastPracticed || w.firstTestDate || w.wrongTotal>0);
+    return (data.base?.coins||0)>0 || (data.session?.log||[]).length>0 || !!data.session?.current?.oxygenDraft || Object.values(data.wordBank||{}).some(w=>w.source==="custom" || w.progress>0 || w.lastPracticed || w.firstTestDate || w.wrongTotal>0);
   }
   async function adopt(data,notify=true){
     if(!valid(data.state))throw new Error("invalid-cloud-save");
@@ -159,7 +203,7 @@ const CloudSync = (()=>{
         if(!valid(data.state) || next<=revision)return;
         if(data.writer===sessionId){if(!farmPromise){revision=next;writeMeta();}return;}
         if(dirty){emit("conflict","另一台设备已有新进度。本机未同步记录仍保留，请先导出备份并核对，再读取云端。");return;}
-        try{await adopt(data);emit("synced","已连接家庭码，进度会自动同步。其他设备输入同一码即可继续。");}
+        try{await adopt(data);emit(dirty?"pending":"synced",dirty?"正在同步今天的任务…":"已连接家庭码，进度会自动同步。其他设备输入同一码即可继续。");}
         catch(error){if(error.message==="local-changed-during-read")emit("conflict","读取期间本机有新记录，已保留两边存档，请重新同步。");else failure(error,"读取并保存云端记录");}
       }).catch(error=>failure(error,"接收云端更新"));
     },error=>{if(stamp===generation)failure(error,"监听云端");});
@@ -210,15 +254,16 @@ const CloudSync = (()=>{
   }
   async function performFarmAction(command){
     if(!getPasscode())return Farm.localAction(command);
+    const daily=command.type==="dailyRollover";
     const fail=message=>({ok:false,message});
     // 买种子常紧接着答题或暂停；等待已有上传，不把正常的自动同步当作失败。
     if(uploadPromise)await uploadPromise;
     await remoteQueue;
-    if(!ready || !ref || busy || ["conflict","connecting","storage-error"].includes(status.phase))return fail("请先在右上角完成同步，再操作种子");
-    if(dirty && (!await flush() || dirty))return fail("进度尚未同步，未扣钱，请联网后重试");
+    if(!ready || !ref || busy || ["conflict","connecting","storage-error"].includes(status.phase))return fail(daily?"今日任务等待同步核对，本机记录已保留。":"请先在右上角完成同步，再操作种子");
+    if(dirty && (!await flush() || dirty))return fail(daily?"本机进度已保留，联网后会继续准备今日任务。":"进度尚未同步，未扣钱，请联网后重试");
     const target=ref,stamp=generation,base=revision,serial=change;
     let committed=null;
-    busy=true;emit("saving","正在保存种子操作…");
+    busy=true;emit("saving",daily?"正在准备今天的任务…":"正在保存种子操作…");
     try{
       // 先确认本机能保存备份，避免云端扣款后才发现浏览器存储不可用。
       await backupLocal("farm");
@@ -226,28 +271,38 @@ const CloudSync = (()=>{
       if(stamp!==generation || serial!==change)throw new Error("cloud-conflict");
       const done=await db.runTransaction(async tx=>{
         const snapshot=await tx.get(target),data=snapshot.exists?snapshot.data():null;
-        if((Number(data?.revision)||0)!==base)throw new Error("cloud-conflict");
+        if(!daily && (Number(data?.revision)||0)!==base)throw new Error("cloud-conflict");
+        if(!valid(data?.state))throw new Error("invalid-cloud-save");
         const draft=clone(data.state),result=Farm.apply(draft,command);
+        if(daily && !result.changed)return {result,envelope:data,readOnly:true};
         if(!result.ok || result.repeated)return {result};
         draft.updatedAt=Date.now();
-        const envelope={game:"duoduo-v3",state:draft,revision:base+1,updatedAt:Date.now(),writer:sessionId,clientVersion:CLIENT_VERSION};
+        const envelope={game:"duoduo-v3",state:draft,revision:daily?(Number(data.revision)||0)+1:base+1,updatedAt:Date.now(),writer:sessionId,clientVersion:CLIENT_VERSION};
         tx.set(target,envelope);return {result,envelope};
       });
-      committed=done.envelope||null;
+      committed=done.readOnly?null:done.envelope||null;
       if(stamp!==generation || serial!==change)throw new Error("cloud-conflict");
-      if(done.envelope)await adopt(done.envelope,false);
-      emit("synced","种子操作已保存到云端。");return done.result;
+      const oldDate=state.session?.date;
+      if(done.envelope && (!done.readOnly || Number(done.envelope.revision)!==revision || oldDate!==done.envelope.state.session?.date))await adopt(done.envelope,false);
+      emit("synced",daily?"今日任务已自动准备，学习进度已保存。":"种子操作已保存到云端。");return daily?{...done.result,changed:!!done.result.changed || oldDate!==state.session?.date}:done.result;
     }catch(error){
       if(committed){
-        emit("conflict","种子操作已存入云端，但本机读取未完成。请先同步核对，不要重复购买。");
-        return {ok:false,committed:true,message:"这笔操作已存入云端，请先同步读回；不会重复发放收获。"};
+        emit("conflict",daily?"今日任务已在云端准备，本机读取未完成，原记录已保留，请同步核对。":"种子操作已存入云端，但本机读取未完成。请先同步核对，不要重复购买。");
+        return {ok:false,committed:true,message:daily?"今日任务已在云端准备，请同步核对；本机学习记录已保留。":"这笔操作已存入云端，请先同步读回；不会重复发放收获。"};
       }
-      if(error.message==="cloud-conflict")emit("conflict","另一台设备有新记录，已保留两边存档，请先同步再操作种子。");
-      else failure(error,"保存种子操作");
-      return fail("操作未确认，请先同步核对。已保存的收获不会重复发放。");
+      if(error.message==="cloud-conflict")emit("conflict",daily?"另一台设备有新记录，两边存档已保留，正在等待同步核对。":"另一台设备有新记录，已保留两边存档，请先同步再操作种子。");
+      else failure(error,daily?"准备今日任务":"保存种子操作");
+      return fail(daily?"今日任务尚未确认，本机记录已保留，请联网后同步核对。":"操作未确认，请先同步核对。已保存的收获不会重复发放。");
     }finally{busy=false;}
   }
-  async function connect(input,{startup=false,allowReplace=false}={}){
+  function connect(input,options={}){
+    const pass=String(input||"").trim();
+    if(connectPromise)return pass===connectingPass?connectPromise:Promise.resolve(false);
+    connectingPass=pass;
+    connectPromise=connectFamily(pass,options).finally(()=>{connectPromise=null;connectingPass="";});
+    return connectPromise;
+  }
+  async function connectFamily(input,{startup=false,allowReplace=false}={}){
     const pass=String(input||"").trim();if(!pass){emit("local","请先输入原来的家庭码。");return false;}
     if(busy){emit("saving","正在保存当前进度，请稍候再连接。");return false;}
     const targetId=documentId(pass),cached=readMeta();
@@ -290,12 +345,12 @@ const CloudSync = (()=>{
       await backupLocal("connect");
       generation++;if(unsubscribe){unsubscribe();unsubscribe=null;}clearTimeout(saveTimer);
       ref=target;ready=true;
-      const preservePending=startup && cached.docId===targetId && cached.dirty;
+      const preservePending=startup && cached.docId===targetId && cached.dirty && hasLocalWork(state);
       if(preservePending){
         revision=Number(cached.revision)||0;dirty=true;
         if((Number(data.revision)||0)!==revision)emit("conflict","另一台设备已有新进度。本机离线记录已保留，点“读取云端进度”继续。");
       }else await adopt(data,!startup);
-      localStorage.setItem(PASSCODE_KEY,pass);writeMeta();listen();
+      localStorage.setItem(PASSCODE_KEY,pass);rememberedPass=pass;writeMeta();await deviceSaveQueue;listen();
       if(status.phase!=="conflict"){
         emit(dirty?"pending":"synced",dirty?"正在同步本机离线时的进度…":"已连接家庭码，进度会自动同步。其他设备输入同一码即可继续。");
         if(dirty)await flush();
@@ -327,17 +382,22 @@ const CloudSync = (()=>{
     if(dirty)return flush();return pull();
   }
   async function start(){
+    await restoreRememberedConnection();
     try{await preserveExistingBackups();}catch(error){failure(error,"整理本机备份");return false;}
     const pass=getPasscode();if(pass)return connect(pass,{startup:true});emit("local","输入同一个家庭码，可在不同设备继续学习。");return false;
   }
-  function retry(){if(!getPasscode())return;if(!ref || !ready)connect(getPasscode(),{startup:true});else if(dirty)flush();}
+  async function prepareToday({reconnect=false}={}){
+    if(connectPromise)await connectPromise;
+    if(getPasscode() && (!ready || !ref || (reconnect && ["offline","error"].includes(status.phase))))await start();
+    if(getPasscode() && ["offline","error","conflict","storage-error","connecting"].includes(status.phase))return {ok:false,message:"联网后会自动核对今日任务；本机学习记录已保留。"};
+    return farmAction({type:"dailyRollover"});
+  }
+  function retry(){if(!getPasscode())return;if(!ref || !ready || ["offline","error"].includes(status.phase))connect(getPasscode(),{startup:true});else if(dirty)flush();}
   if(typeof window.addEventListener==="function"){
     window.addEventListener("online",retry);
-    window.addEventListener("focus",retry);
     window.addEventListener("pagehide",()=>{if(dirty)flush();});
   }
-  document.addEventListener("visibilitychange",()=>{if(!document.hidden)retry();});
-  return {start,connect,saved,flush,syncNow,farmAction,getPasscode,passcodeToDocId,documentId,backupBundle,
+  return {start,connect,saved,flush,syncNow,farmAction,prepareToday,getPasscode,passcodeToDocId,documentId,backupBundle,
     onStatus(fn){statusHandler=fn;fn({...status});},onRemote(fn){remoteHandler=fn;},settled:()=>remoteQueue,localSaveFailed:error=>failure(error,"保存本机学习记录"),info:()=>({...status,dirty,revision})};
 })();
 

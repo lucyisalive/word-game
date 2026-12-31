@@ -4,6 +4,7 @@
    ============================================================================ */
 
 const el = {};
+let gameInitialized=false,dayCheckPromise=null;
 ["app", "planetName", "statsBar", "doneCountLabel", "totalCountLabel", "pendingCountLabel", "oxygenRow", "oxygenLabel", "oxygenText", "oxygenTank", "coinCountLabel", "headerBtns", "pauseBtn", "gearBtn", "lowBankBanner", "layout", "stage", "world3d", "gradeLayer", "viewBtns", "journalBtn", "centerArea", "roundLabel", "meaningBadge", "tileRow", "inputRow", "answerInput", "replayBtn", "submitBtn", "hintText", "coinBurstZone", "starToastEl", "miniCheckEl", "growthBanner", "startScreen", "startBtn", "summaryScreen", "summaryBody", "closeSummaryBtn", "doneScreen", "extendBtn", "gameOverOverlay", "gameOverStats", "restartRunBtn", "askParentOxygenBtn", "oxygenAlertHalo", "confettiCanvas", "sidebar", "closeJournalBtn", "errorEmpty", "errorList", "bankSummary", "parentOverlay", "closeParentBtn", "familySyncStatus", "familyCodeInput", "connectFamilyBtn", "syncNowBtn", "parentOxygenSection", "parentOxygenBtn", "exportProgressBtn", "importText", "previewImportBtn", "importPreview", "customRows", "addRowBtn", "addCustomBtn", "wordTable", "wordTableBody", "ltmEmpty", "ltmList", "resetTodayBtn", "resetAllBtn"].forEach(id => { el[id] = document.getElementById(id); });
 
 function setAnswerDisabled(disabled){
@@ -66,7 +67,8 @@ function pauseGame(persist=true){
   renderOxygen();if(persist)saveState();
 }
 function resumeGame(){
-  if(!isPaused || shopOpening || shopClosing || seedModalOpen())return;
+  if(dayNeedsUpdate()){checkDailySession();return;}
+  if(!isPaused || dayCheckPromise || shopOpening || shopClosing || seedModalOpen())return;
   if(isOutOfOxygen()){showGameOver();return;}
   isPaused=false;el.pauseBtn.textContent="Ⅱ";el.pauseBtn.title="暂停计时";
   el.roundLabel.textContent=pausedLabelBackup;el.hintText.textContent=pausedHintBackup;
@@ -85,11 +87,35 @@ function resumeFromModal(){
 function pauseForBackground(){
   autoPaused=false;pauseGame();
 }
-document.addEventListener("visibilitychange",()=>{if(document.hidden){pauseForBackground();stopShopForBackground();}});
+function dayNeedsUpdate(){return !!state && (!state.session || state.session.date<todayStr());}
+function checkDailySession({wake=false}={}){
+  if(!gameInitialized || document.hidden)return Promise.resolve(false);
+  if(dayCheckPromise)return dayCheckPromise;
+  if(!wake && !dayNeedsUpdate())return Promise.resolve(false);
+  if(seedModalOpen()){stopShopForBackground();if(shopOpening || shopClosing || farmBusy)return Promise.resolve(false);}
+  const oldSession=state.session,wasOld=dayNeedsUpdate();
+  pauseForBackground();clearTimer();
+  dayCheckPromise=(async()=>{
+    if(typeof CloudSync!=="undefined")await CloudSync.prepareToday({reconnect:wake});
+    if(dayNeedsUpdate())ensureTodaySession();
+    const changed=oldSession!==state.session || wasOld;
+    if(changed)refreshFromFamilyCloud();
+    return changed;
+  })().catch(error=>{
+    console.error("自动准备今日任务失败：",error);
+    el.hintText.textContent="今日任务暂未准备完成，学习记录仍在本机，请联网后重新打开。";
+    return false;
+  }).finally(()=>{dayCheckPromise=null;});
+  return dayCheckPromise;
+}
+document.addEventListener("visibilitychange",()=>{if(document.hidden){pauseForBackground();stopShopForBackground();}else checkDailySession({wake:true});});
 if(typeof window.addEventListener==="function"){
   window.addEventListener("blur",()=>{pauseForBackground();stopShopForBackground();});
   window.addEventListener("pagehide",()=>{pauseForBackground();stopShopForBackground();if(!shopClosing && !shopOpening)saveState();});
+  window.addEventListener("focus",()=>checkDailySession({wake:true}));
+  window.addEventListener("pageshow",()=>checkDailySession({wake:true}));
 }
+setInterval(()=>{if(!document.hidden && dayNeedsUpdate())checkDailySession();},15000);
 
 /* ============================================================================
    顶部状态 / 氧气 / 农场缩略带
@@ -320,6 +346,8 @@ function showCoinFeedback(amount, text){
 }
 
 function submitAnswer(rawVal,isTimeout){
+  if(dayNeedsUpdate()){checkDailySession();return;}
+  if(dayCheckPromise)return;
   const s=state.session,t=s.current;
   if(!t || el.answerInput.disabled) return;
   const val=String(rawVal || "").trim();
@@ -518,6 +546,7 @@ function showStartScreen(){
   el.startBtn.textContent=s.started?"继续学习":"开始学习";
   hideAllOverlays();
   el.startScreen.style.display = "flex";
+  el.hintText.textContent="";
   refreshHeaderStats();
   renderOxygen();
   renderFarmStrip();
@@ -569,6 +598,8 @@ function renderDoneState(){
 }
 
 el.startBtn.addEventListener("click", ()=>{
+  if(dayNeedsUpdate()){checkDailySession();return;}
+  if(dayCheckPromise)return;
   getAudioCtx();   // 借这次真实点击解锁音频
   try{ startAmbience(); }catch(e){}   // 环境音也只能在这一刻起（浏览器不许自动播）
   state.session.started = true;
@@ -769,6 +800,7 @@ function renderSeedShop(){
   }
 }
 async function openSeedShop(){
+  if(dayNeedsUpdate()){await checkDailySession();if(dayNeedsUpdate())return;}
   if(shopOpening || shopClosing || farmBusy || shopVisitId)return;
   pauseForModal();shopOpening=true;shopStopAt=null;selectedSeedId=null;farmFeedback=null;
   seedNode("seedShopOverlay").classList.add("show");seedNode("seedShopStatus").textContent="正在核对今日采购时间…";renderSeedShop();
@@ -861,6 +893,7 @@ function openParentSettings(){
   renderLtmBox();
   renderParentOxygen();
   if(typeof CloudSync!=="undefined")renderFamilySyncStatus(CloudSync.info());
+  if(typeof CloudSync!=="undefined" && !el.familyCodeInput.value)el.familyCodeInput.value=CloudSync.getPasscode();
   if(!el.customRows.children.length){ addCustomRow(); addCustomRow(); addCustomRow(); }
   renderParentOxygen();el.parentOverlay.classList.add("show");
 }
@@ -881,6 +914,10 @@ function renderFamilySyncStatus(info){
   sync.textContent=info.phase==="conflict"?"读取云端进度":"立即同步";
 }
 function refreshFromFamilyCloud(){
+  if(dayNeedsUpdate()){
+    clearTimer();setAnswerDisabled(true);el.hintText.textContent="正在自动准备今天的任务…";
+    checkDailySession();return;
+  }
   const parentOpen=el.parentOverlay.classList.contains("show");
   const shopOpen=seedNode("seedShopOverlay").classList.contains("show");
   clearTimer();isPaused=false;autoPaused=false;
@@ -1221,9 +1258,11 @@ async function launchGame(){
   if(typeof CloudSync!=="undefined"){
     el.hintText.textContent="正在读取学习进度…";
     await CloudSync.start();
+    await CloudSync.prepareToday();
   }
   if(readShopClose())await retryShopClose().catch(()=>false);
   safeInit();
+  gameInitialized=true;
   // 新设备第一次打开线上版时，直接把家庭码入口放到家长面前。
   if(typeof CloudSync!=="undefined" && !CloudSync.getPasscode() && typeof location!=="undefined" && !["localhost","127.0.0.1"].includes(location.hostname)){
     openParentSettings();

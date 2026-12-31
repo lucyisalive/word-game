@@ -8,8 +8,13 @@
 let state = null;
 function practiceEnabled(word){return !!word && !word.practiceArchive;}
 
-function todayStr(){
+function todayStr(data=state){
   const d = new Date();
+  const zone=data?.shopTime?.timeZone;
+  if(zone)try{
+    const p=Object.fromEntries(new Intl.DateTimeFormat("en-CA",{timeZone:zone,year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(d).filter(p=>p.type!=="literal").map(p=>[p.type,p.value]));
+    return p.year+"-"+p.month+"-"+p.day;
+  }catch(error){}
   return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");
 }
 
@@ -406,8 +411,8 @@ function migrateRulesV3(originalRaw){
   state.session.ltmQueue=[...new Set(audits)].filter(id=>state.wordBank[id] && state.wordBank[id].progress>=3);
   saveState();
 }
-function buildDailySession(){
-  const today=todayStr(),words=Object.values(state.wordBank).filter(w=>practiceEnabled(w) && w.progress<3 && !w.needsExplanation);
+function buildDailySession(data=state,today=todayStr(data)){
+  const words=Object.values(data.wordBank).filter(w=>practiceEnabled(w) && w.progress<3 && !w.needsExplanation);
   words.sort((a,b)=>Number(!!b.lastPracticed)-Number(!!a.lastPracticed)
     || Number(b.priorityDate===today)-Number(a.priorityDate===today)
     || (a.lastPracticed||"").localeCompare(b.lastPracticed||""));
@@ -415,15 +420,30 @@ function buildDailySession(){
   return {date:today,started:false,plan:ids.slice(),learnQueue:ids.slice(),pendingRecheck:[],ltmQueue:[],sequence:[],doneCount:0,totalWords:ids.length,current:null,log:[],perfectWords:[],summarized:false,
     oxygenEvents:[]};
 }
+function advancePracticeDay(data,day=todayStr(data)){
+  if(data.session && data.session.date>=day)return false;
+  const previous=data.session,audits=previous?(previous.ltmQueue||[]).slice():[];
+  if(previous?.date){
+    const history=Array.isArray(data.dailyHistory)?data.dailyHistory:[];
+    const old=history.find(row=>row.date===previous.date);
+    if(!old || (previous.log||[]).length>=(old.session?.log||[]).length){
+      data.dailyHistory=history.filter(row=>row.date!==previous.date);
+      data.dailyHistory.push({date:previous.date,session:JSON.parse(JSON.stringify(previous))});
+    }else data.dailyHistory=history;
+    data.dailyHistory.sort((a,b)=>a.date.localeCompare(b.date));data.dailyHistory=data.dailyHistory.slice(-30);
+  }
+  if(previous?.current?.type==="ltm")audits.unshift(previous.current.wordId);
+  data.session=buildDailySession(data,day);
+  data.session.ltmQueue=[...new Set(audits)].filter(id=>practiceEnabled(data.wordBank[id]) && data.wordBank[id].progress>=3);
+  return true;
+}
 function ensureTodaySession(){
   if(!Array.isArray(state.harvestRewards)) state.harvestRewards=[];
-  if(!state.session || state.session.date!==todayStr()){
-    const previous=state.session,audits=previous?(previous.ltmQueue||[]).slice():[];
-    if(previous && previous.current && previous.current.type==="ltm") audits.unshift(previous.current.wordId);
-    state.session=buildDailySession();
-    state.session.ltmQueue=[...new Set(audits)].filter(id=>practiceEnabled(state.wordBank[id]) && state.wordBank[id].progress>=3);
+  const changed=advancePracticeDay(state);
+  if(changed){
     saveState();
   }
+  return changed;
 }
 function taskForWord(id){
   const w=ensureWordRules(state.wordBank[id]),today=todayStr();
@@ -618,6 +638,7 @@ const Farm = (()=>{
   function roll(){return Math.floor(Math.random()*20)+1;}
   function apply(data,command){
     const fail=message=>({ok:false,message});
+    if(command.type==="dailyRollover")return {ok:true,changed:advancePracticeDay(data)};
     if(["shopOpen","shopHeartbeat","shopClose"].includes(command.type))return ShopTime.apply(data,command);
     const catalog=SeedCatalog.current(data);
     if(!catalog.purchaseEnabled && command.type!=="harvest")return fail("种子商店暂未开放");
@@ -668,6 +689,7 @@ const Farm = (()=>{
   }
   function localAction(command){
     const draft=copy(state),result=apply(draft,command);if(!result.ok || result.repeated)return result;
+    if(command.type==="dailyRollover" && !result.changed)return result;
     try{draft.updatedAt=Date.now();localStorage.setItem(STORAGE_KEY,JSON.stringify(draft));state=draft;return result;}
     catch(error){return {ok:false,message:"保存未完成，未扣钱。请先导出学习存档。"};}
   }
