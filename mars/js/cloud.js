@@ -14,7 +14,7 @@ const CloudSync = (()=>{
   const BACKUP_KEY=STORAGE_KEY+"_cloud_backup_history";
   const sessionId=Date.now().toString(36)+Math.random().toString(36).slice(2);
   const SDK_ROOT="https://www.gstatic.com/firebasejs/10.13.0/";
-  const CLIENT_VERSION="auto-day-20261231-1";
+  const CLIENT_VERSION="auto-day-20261231-2";
   let db=null,ref=null,unsubscribe=null,sdkPromise=null;
   let ready=false,applying=false,busy=false,generation=0,revision=0,dirty=false,change=0,saveTimer=null;
   let remoteQueue=Promise.resolve(),archiveReady=false;
@@ -345,7 +345,7 @@ const CloudSync = (()=>{
       await backupLocal("connect");
       generation++;if(unsubscribe){unsubscribe();unsubscribe=null;}clearTimeout(saveTimer);
       ref=target;ready=true;
-      const preservePending=startup && cached.docId===targetId && cached.dirty && hasLocalWork(state);
+      const preservePending=!allowReplace && cached.docId===targetId && cached.dirty && hasLocalWork(state);
       if(preservePending){
         revision=Number(cached.revision)||0;dirty=true;
         if((Number(data.revision)||0)!==revision)emit("conflict","另一台设备已有新进度。本机离线记录已保留，点“读取云端进度”继续。");
