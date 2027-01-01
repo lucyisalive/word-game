@@ -1,0 +1,79 @@
+/* 关卡与温室 */
+#oxygenRow{grid-template-columns:auto auto auto;white-space:nowrap}
+#strikeLabel{font-size:12px;color:#cbd9d8;line-height:1.45;text-align:right;font-variant-numeric:tabular-nums}
+#strikeLabel[data-danger="true"]{color:#ffab78;font-weight:750}
+#cashStack{display:grid;gap:2px}
+#runCash{color:#f4c989;font-size:11px;line-height:1.15}
+#runCash:empty{display:none}
+#ghDock{position:absolute;top:13px;left:22px;display:flex;align-items:center;gap:5px;z-index:4}
+#ghDock button{background:#202b30e8;border:1px solid #a4b4b680;color:#e0efee;font-size:12px;padding:5px 12px;border-radius:5px;backdrop-filter:blur(8px);display:flex;align-items:center;gap:5px;line-height:18px;white-space:nowrap}
+#ghDock button:hover{color:#ffe0a7;border-color:#e4ad65;background:#313b3e}
+#ghDock button.attention,#ghDock #openClinic{border-color:#eeb566;color:#ffdc9e}
+#ghDock .attention:after{content:"";width:6px;height:6px;position:absolute;top:-2px;right:-2px;background:#ffa84d;border-radius:50%;box-shadow:0 0 6px #f3ab56}
+#ghDock svg{color:#f8c279}
+#stage #ghDock button[hidden],#dodoPerch[hidden],#birdMess[hidden],#ghAidSection[hidden]{display:none!important}
+#dodoPerch,#birdMess{position:absolute;background:transparent;border:0;padding:0;z-index:3;bottom:calc(var(--consoleH) + 1.5%);width:clamp(55px,10.5%,165px);left:.4%;filter:drop-shadow(0 4px 5px #2b160680)}
+#birdMess{width:clamp(32px,4.5%,70px);left:50%;bottom:calc(var(--consoleH) + 2%);translate:-50% 0}
+#dodoPerch svg,#birdMess svg{display:block;width:100%;height:auto}
+#dodoPerch:hover,#birdMess:hover{transform:translateY(-3px)}
+.farmPlot[data-condition]:not([data-condition=""]) .plantMount{transform:skew(-14deg) scaleY(.68);transform-origin:50% 44%;filter:grayscale(.89) sepia(.6) brightness(.71)}
+.farmPlot[data-condition="peck"] .plantMount{transform:rotate(23deg) scale(.84);filter:saturate(.6)}
+.farmPlot[data-condition]:not([data-condition=""]):after{content:"";position:absolute;top:35%;right:9%;width:clamp(13px,11%,24px);aspect-ratio:1;border-radius:50%;background:linear-gradient(#fff,#fff) center/60% 17% no-repeat,linear-gradient(#fff,#fff) center/17% 60% no-repeat,#c04d35;border:1px solid #ffd7ac;box-shadow:0 1px 4px #40221199;pointer-events:none}
+#ghWeatherFX{position:absolute;inset:0 0 var(--consoleH);z-index:3;pointer-events:none;overflow:hidden}
+#ghWeatherFX:is(.ghDust,.ghDeflect){background:linear-gradient(155deg,#98492488,#ffb25a8c,#a85225dd);animation:ghPass 2.4s both}
+#ghWeatherFX:is(.ghDust,.ghDeflect):before{content:"";position:absolute;inset:-30% -100%;background:repeating-linear-gradient(174deg,transparent 0 32px,#ffd8964a 33px 35px,transparent 38px 77px,#d5934e7a 80px 86px),radial-gradient(ellipse at 25% 49%,#e29651 0,transparent 49%);animation:ghBlow 2.4s ease-out both}
+#ghWeatherFX.ghDeflect:after{content:"";position:absolute;inset:3%;border-radius:50% 50% 12% 12% / 50% 50% 15% 15%;box-shadow:0 0 36px #3ff6ff,inset 0 0 65px #25eeff;border:4px solid #a3fffb;background:repeating-linear-gradient(90deg,#56ffff40 0 2px,transparent 3px 20px)}
+@keyframes ghPass{0%,100%{opacity:0}22%,68%{opacity:1}}
+@keyframes ghBlow{from{transform:translateX(-33%)}to{transform:translateX(42%)}}
+#ghOverlay{z-index:26;background:#07141d99;backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px)}
+.ghPanel{width:min(100%,704px);max-height:100%;overflow:auto;overscroll-behavior:contain;padding:20px 26px 18px;border-radius:16px;border:1px solid #627783;border-top:3px solid #efaf5b;background:radial-gradient(ellipse at 5% 20%,#2d444c,transparent 65%),linear-gradient(120deg,#21323b,#142129);color:#e7f1ef;box-shadow:0 24px 100px #0008,inset 0 0 0 5px #0a171e35}
+.ghTop{display:flex;gap:16px;align-items:center}
+.ghTop h2{font-size:23px;line-height:1.3;margin:0}
+#ghMoney{margin-left:auto;color:#ffd490;font-size:15px;font-variant-numeric:tabular-nums}
+.ghPanel button{border:1px solid #697f85;border-radius:7px;font-size:15px;font-weight:600;color:#e3ece9;background:#263d46;min-height:40px;padding:7px 15px}
+.ghPanel button:not(:disabled):hover{background:#39545f;border-color:#afc8ce}
+.ghPanel button:disabled{opacity:.5;cursor:default}
+#ghClose{font-size:26px;line-height:1;padding:2px 9px;min-height:34px;background:transparent}
+#ghTabs{display:flex;gap:24px;border-bottom:1px solid #516369;margin:10px 0 12px}
+#ghTabs button{background:none;border:0;border-radius:0;color:#b9c8ca;min-height:43px;padding:6px 1px;border-bottom:3px solid transparent;margin-bottom:-1px}
+#ghTabs button[aria-pressed="true"]{color:#ffd595;border-color:#f5af4f}
+#ghTabs button:not(:disabled):hover{color:white}
+.ghScene{display:grid;grid-template-columns:39% 1fr;gap:22px;align-items:center;padding:10px 0 20px}
+#ghArt{display:grid;place-items:center;min-width:0;background:radial-gradient(ellipse closest-side,#5fc5d41c,transparent)}
+#ghArt svg{display:block;width:100%;height:auto;max-height:230px;overflow:visible}
+#ghHeading{font-size:22px;margin:0 0 9px;line-height:1.35;color:#f7f1dc}
+#ghReadings{display:grid;gap:7px;margin-bottom:12px}
+.ghMeter{font-size:14px;display:grid;grid-template-columns:1fr auto;gap:4px 6px;color:#bbcdce;align-items:center}
+.ghMeter b{color:#e7f7f5;font-variant-numeric:tabular-nums}
+.ghMeter i{display:block;grid-column:1/-1;background:#101d23;height:6px;overflow:hidden;border-radius:8px}
+.ghMeter i i{background:linear-gradient(90deg,#46b9c5,#80ebce)}
+#ghText{color:#cfdbdc;font-size:15px;line-height:1.7}
+#ghActions{display:flex;gap:9px;flex-wrap:wrap;align-items:center;justify-content:center;border-top:1px solid #4a6268;padding-top:17px}
+#ghActions button.ghGo{background:linear-gradient(#ffca75,#ec9c39);border-color:#ffda91;color:#292015;box-shadow:0 2px 8px #0a161e88}
+#ghActions button.ghGo:not(:disabled):hover{background:#ffcf83}
+#ghFeedback{min-height:1.5em;line-height:1.5;color:#f5ce92;font-size:14px;text-align:center;margin-top:10px}
+#ghAidResult:not(:empty){font-weight:bold;margin:10px;color:#28614e}
+@media(max-height:760px) and (min-width:850px){#ghDock{top:9px}}
+@media(max-width:1040px){#oxygenLabel span{display:none}#oxygenRow{gap:4px 6px}#statsBar{gap:9px}#ghDock{left:12px}#viewBtns{right:12px}}
+@media(min-width:701px) and (max-width:900px){header h1{display:none}#statsBar{flex:1;justify-content:space-around}}
+@media(max-width:780px){#viewBtns button,#ghDock button{padding:5px 8px}}
+@media(max-width:700px){
+ #ghDock{top:9px;gap:4px}#ghDock button{font-size:11px;padding:5px 7px;line-height:17px}
+ #statsBar{gap:4px}#oxygenRow{min-width:0;padding:0 5px;gap:4px}
+ #strikeLabel,#runCash{font-size:10px}.statBadge{gap:3px}.statBadge .coinIcon{display:none}
+ .statBadge{flex-direction:column;align-items:flex-start}.statBadge b{font-size:16px}
+ #ghTabs{gap:18px}.ghPanel{padding:15px 18px}.ghScene{gap:14px}
+}
+@media(max-width:570px){
+ #ghDock,#viewBtns{right:auto;left:50%;transform:translateX(-50%);white-space:nowrap}
+ #viewBtns{top:41px}.farmField{top:calc(54px + 5%)}
+ #ghTabs{justify-content:space-between;gap:4px}#ghTabs button{font-size:14px}
+ .ghScene{grid-template-columns:1fr;padding:2px 0 12px;gap:8px}
+ #ghArt svg{width:auto;max-width:100%;height:clamp(95px,23dvh,180px)}
+ #ghHeading{font-size:19px}#ghText,#ghFeedback{font-size:14px}#ghReadings{gap:3px}
+ #ghActions{gap:7px;padding-top:12px}#ghActions button{font-size:14px;padding:7px 10px}
+}
+@media(max-width:390px){header{padding:8px 6px}header h1{font-size:17px}#oxygenText{font-size:12px}.statBadge.pendingStat{display:none}#oxygenLabel{font-size:15px}}
+@media(max-height:540px){.ghPanel{padding:10px 17px}#ghTabs{margin:0 0 4px}.ghScene{padding:4px 0 8px}#ghArt svg{max-height:155px}#ghActions{padding-top:10px}}
+@media(prefers-reduced-motion:reduce){#ghWeatherFX:is(.ghDust,.ghDeflect){animation:none;opacity:.3}#ghWeatherFX:is(.ghDust,.ghDeflect):before{animation:none}}
+#growthBanner .ghLater{margin-left:7px;color:#ecf6f3;border-color:#799296;background:#293c44}

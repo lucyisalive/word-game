@@ -25,6 +25,8 @@ function checkpointOxygen(){
   timerTask.oxygenRemainingMs=Math.max(0,timerTask.oxygenRemainingMs-Math.max(0,now-timerStartedAt));
   timerTask.oxygenDraft=el.answerInput.value;
   timerStartedAt=now;
+  // 切后台、点提交和定时器都可能最先发现耗尽。每一罐只记录一次。
+  if(timerTask.oxygenRemainingMs===0 && !dayNeedsUpdate())RunRules.timeout(state);
 }
 function clearTimer(){
   checkpointOxygen();
@@ -35,6 +37,7 @@ function startTimer(){
   clearTimer();
   const t=ensureQuestionOxygen(state.session.current);
   if(!t || isOutOfOxygen()){if(t)handleTimeout();return;}
+  RunRules.start(state);
   timerTask=t;timerStartedAt=Date.now();lastTimerSave=Date.now();
   timerHandle=setInterval(()=>{
     if(state.session.current!==t){clearTimer();return;}
@@ -47,12 +50,15 @@ window.WordGameOxygenClock={checkpoint:checkpointOxygen};
 let questionAudioId=0,questionAudioPending=false;
 function playQuestionAudio(){
   clearTimer();
-  const task=state.session.current,stamp=++questionAudioId;
+  const task=state.session.current,stamp=++questionAudioId,day=state.session.date,round=task.roundIndex;
   questionAudioPending=true;
   const ready=()=>{
     if(stamp!==questionAudioId)return;
     questionAudioPending=false;
-    if(state.session.current!==task || isPaused || el.answerInput.disabled || document.hidden || el.parentOverlay.classList.contains("show") || seedModalOpen())return;
+    // 农场交易会换成已保存的对象，同一题的朗读仍然有效。
+    const now=state.session.current;
+    if(!now || state.session.date!==day || now.wordId!==task.wordId || now.type!==task.type ||
+       now.roundIndex!==round || isPaused || el.answerInput.disabled || document.hidden || el.parentOverlay.classList.contains("show") || seedModalOpen())return;
     startTimer();
   };
   try{speak(state.wordBank[task.wordId].word,ready);}catch(e){ready();}
@@ -61,7 +67,9 @@ let isPaused=false,pausedLabelBackup="",pausedHintBackup="",autoPaused=false;
 function pauseGame(persist=true){
   if(isPaused || !state.session?.current || el.answerInput.disabled)return;
   if(persist)state.session.current.oxygenDraft=el.answerInput.value;
-  clearTimer();isPaused=true;setAnswerDisabled(true);
+  clearTimer();
+  if(persist && isOutOfOxygen() && !dayNeedsUpdate()){saveState();showGameOver();return;}
+  isPaused=true;setAnswerDisabled(true);
   el.pauseBtn.textContent="▶";el.pauseBtn.title="继续计时";
   pausedLabelBackup=el.roundLabel.textContent;pausedHintBackup=el.hintText.textContent;
   el.roundLabel.textContent="⏸ 已暂停";el.hintText.textContent="点右上角 ▶ 继续，氧气已停表";
@@ -133,6 +141,8 @@ function refreshHeaderStats(){
   el.pendingCountLabel.textContent = s ? s.pendingRecheck.length : 0;
   el.lowBankBanner.style.display = (s && s.totalWords < CONFIG.lowBankWarnAt) ? "block" : "none";
   el.coinCountLabel.textContent = state.base.coins;
+  if(el.gameOverOverlay.style.display==="flex")renderOxygenOffer();
+  Greenhouse.refresh();
 }
 
 function renderOxygen(){
@@ -156,7 +166,7 @@ function renderFarmStrip(anim){
   const statuses=s.plan.map(id=>plotStatusFor(id));
   const growId=anim && (anim.grow!=null?anim.grow:anim.sprout);
   const growIdx=growId!=null?s.plan.indexOf(growId):-1;
-  if(World.setWords)World.setWords(s.plan.map(id=>{const planting=state.farm?.plants?.[id];return {meaning:state.wordBank[id]?.meaning||"",seedId:planting && !planting.harvested?planting.seed.id:null};}));
+  if(World.setWords)World.setWords(s.plan.map(id=>{const planting=state.farm?.plants?.[id];return {meaning:state.wordBank[id]?.meaning||"",issue:Habitat.issue(state,id),seedId:planting && !planting.harvested?planting.seed.id:null};}));
   World.syncPlots(statuses,{animatedIndex:growIdx});
   if(growIdx>=0)World.grow(growIdx,statuses[growIdx]);
   const curId=s.current?s.current.wordId:null;
@@ -279,6 +289,8 @@ function renderRound(fromCloud=false){
 }
 
 function startTask(task){
+  RunRules.start(state);
+  state.session.started=true;
   task.roundIndex = 0;
   task.wrongStreak = 0;
   // 这一遍有没有出过错（任何一轮）—— 用来判断能不能走「零失误直达掌握」
@@ -288,15 +300,31 @@ function startTask(task){
   renderRound();
 }
 
+// 缺肥或断网时允许先做余下的题。暂缓只在本页生效，待领金额和骰面始终保存在原记录中。
+const postponedHarvests=new Set();
+function hasMoreTasks(){
+  const s=state.session;
+  return !!(s.learnQueue.length || s.pendingRecheck.length || s.ltmQueue.length);
+}
+function postponeHarvest(key){
+  if(!awaitingHarvest || harvestRewardKey!==key || farmBusy || seedModalOpen() || state.session.current || !hasMoreTasks())return;
+  if(dayNeedsUpdate()){checkDailySession();return;}
+  postponedHarvests.add(key);awaitingHarvest=false;harvestRewardKey=null;
+  el.growthBanner.style.display="none";setAnswerDisabled(true);
+  goNextOrFinish();
+}
 function goNextOrFinish(){
-  const reward=pendingHarvest();
-  if(reward){ armHarvest(reward.wordId); return; }
+  if(Greenhouse.isOpen())return;
+  const reward=(state.harvestRewards||[]).find(r=>!r.claimed && !postponedHarvests.has(r.key));
+  if(reward){armHarvest(reward.wordId);return;}
   state.session.current = null;
   saveState();
   renderSidebar();
   renderFarmStrip();
+  if(Greenhouse.checkWeather())return;
   const next = pickNextTask(state.session);
   if(next) startTask(next);
+  else if(pendingHarvest())armHarvest(pendingHarvest().wordId);
   else finishOrRest();
 }
 
@@ -355,9 +383,13 @@ function submitAnswer(rawVal,isTimeout){
   if(dayCheckPromise)return;
   const s=state.session,t=s.current;
   if(!t || el.answerInput.disabled) return;
+  RunRules.start(state);
+  // 按实际提交时刻结算剩余时间，不能踩在最后一次计时回调前绕过缺氧。
+  clearTimer();
+  if(isTimeout || isOutOfOxygen()){handleTimeout();return;}
   const val=String(rawVal || "").trim();
-  if(!isTimeout && !val){playQuestionAudio();return;}
-  clearTimer();t.oxygenDraft="";setAnswerDisabled(true);
+  if(!val){playQuestionAudio();return;}
+  el.answerInput.value="";t.oxygenDraft="";setAnswerDisabled(true);
   const expected=expectedAnswerFor(t),offset=expectedOffsetFor(t);
   const later=(fn,ms)=>setTimeout(()=>{if(state.session===s) fn();},ms);
   if(val===expected){
@@ -365,7 +397,7 @@ function submitAnswer(rawVal,isTimeout){
     t.wrongStreak=0;
     let growth=null,amount=0;
     if(t.type==="test") growth=completeFirstTestPass(t.wordId);
-    if(!growth || !growth.grew){amount=correctCoinAmount();state.base.coins+=amount;}
+    if(!growth || !growth.grew){amount=correctCoinAmount();RunRules.credit(state,amount);}
     if(t.type==="learn" && t.roundIndex<totalRoundsFor(t)-1){
       t.roundIndex++;saveState();
       playCorrectSound();playMiniCheck();showCoinFeedback(amount);
@@ -374,7 +406,7 @@ function submitAnswer(rawVal,isTimeout){
     if(t.type==="learn") completeLearnPass(t.wordId);
     else if(t.type==="ltm") completeLtmPass(t.wordId);
     else if(!growth || !growth.grew) completeRecheckPass(t.wordId);
-    s.current=null;saveState();clearSentenceHint();
+    s.current=null;RunRules.finish(state);saveState();clearSentenceHint();
     playCorrectSound();playMiniCheck();refreshHeaderStats();renderSidebar();
     if(growth && growth.grew){
       renderFarmStrip({grow:t.wordId});
@@ -393,7 +425,7 @@ function submitAnswer(rawVal,isTimeout){
   recordWrong(t.wordId,t.wrongStreak,val,expected,offset);
   const w=state.wordBank[t.wordId],failed=t.wrongStreak>=CONFIG.wrongStreakLimit;
   if(originalType==="ltm") completeLtmFail(t.wordId);
-  if(failed){completeLearnFail(t.wordId);s.current=null;}
+  if(failed){completeLearnFail(t.wordId);s.current=null;RunRules.finish(state);}
   else if(originalType==="test" || originalType==="ltm"){
     w.taughtDate=todayStr();
     s.current={wordId:t.wordId,type:"learn",roundIndex:0,hadMistake:true,
@@ -409,10 +441,9 @@ function submitAnswer(rawVal,isTimeout){
 function handleTimeout(){
   const t=state.session?.current;
   if(!t)return;
+  if(dayNeedsUpdate()){checkDailySession();return;}
   clearTimer();ensureQuestionOxygen(t);t.oxygenRemainingMs=0;t.oxygenDraft=el.answerInput.value;
-  const events=state.session.oxygenEvents||(state.session.oxygenEvents=[]);
-  events.push({wordId:t.wordId,type:t.type,roundIndex:t.roundIndex||0,letters:oxygenLetters(t),allowedMs:t.oxygenDurationMs,typedLetters:(t.oxygenDraft.match(/[a-z]/gi)||[]).length,at:Date.now()});
-  if(events.length>200)events.shift();
+  RunRules.timeout(state);
   saveState();showGameOver(true);
 }
 
@@ -445,8 +476,16 @@ function armHarvest(wordId){
   el.growthBanner.className="harvest";el.growthBanner.innerHTML="";
   const label=document.createElement("span");label.textContent="🌾 成熟了！ ";
   const button=document.createElement("button");button.className="marioBtn small";
-  button.textContent=reward.seed?`收获${reward.seed.name} · 掷骰子`:`收获 +${reward.coins} 多多钱`;button.addEventListener("click",collectHarvest);
-  el.growthBanner.append(label,button);el.growthBanner.style.display="block";growthBannerStamp++;
+  const issue=Habitat.issue(state,wordId);
+  if(issue){label.textContent="收获前需要救治 ";el.hintText.textContent="打开温室救治，成熟和收益都会保留。";}
+  button.textContent=issue?"去救治":reward.seed?`收获${reward.seed.name} · 掷骰子`:`收获 +${reward.coins} 多多钱`;button.addEventListener("click",collectHarvest);
+  el.growthBanner.append(label,button);
+  if((issue || reward.seed) && hasMoreTasks()){
+    const later=document.createElement("button");later.className="marioBtn small ghLater";
+    later.textContent="稍后收，先答题";later.addEventListener("click",()=>postponeHarvest(reward.key));
+    el.growthBanner.append(later);
+  }
+  el.growthBanner.style.display="block";growthBannerStamp++;
 }
 function spawnCoinBurst(){
   const zone=el.coinBurstZone;
@@ -460,6 +499,7 @@ function spawnCoinBurst(){
 function collectHarvest(){
   if(!awaitingHarvest) return;
   const pending=(state.harvestRewards||[]).find(reward=>reward.key===harvestRewardKey && !reward.claimed);
+  if(pending && Habitat.issue(state,pending.wordId)){Greenhouse.open("Clinic");return;}
   if(pending?.seed){collectSeedHarvest(pending);return;}
   awaitingHarvest=false;setAnswerDisabled(true);const amount=claimHarvest(harvestRewardKey);harvestRewardKey=null;
   el.growthBanner.style.display="none";
@@ -475,32 +515,46 @@ function playOxygenAlert(){
     for(let i=0;i<4;i++)playTone(i%2?620:520,now+i*0.25,0.13,"sine",0.12);
   }catch(e){console.warn("氧气提示音暂不可用",e);}
 }
+function renderOxygenOffer(){
+  const {strikes,failed,lost,earned}=RunRules.info(state),available=RunRules.available(state);
+  const canBuy=available>=CONFIG.oxygenCanCost;
+  document.getElementById("oxygenTitle").textContent=failed?"第三次缺氧，队员阵亡":"氧气耗尽，暂停作业";
+  document.getElementById("oxygenDetails").textContent=failed
+    ?"本关损失 "+lost+" 多多钱。存款、植物和学习进度都保留。"
+    :strikes?"本关缺氧 "+strikes+"/3 次。第三次将失去本关收入。":"本次缺氧发生在升级前，不计入新关卡。";
+  el.gameOverStats.textContent=failed?"免费救援后，保留已输入的内容，从这道题重新出发。"
+    :"可用 "+available+" 多多钱，本关暂存 "+earned+"。"+(canBuy?"补氧后继续这一题。":"请家长确认补氧。");
+  el.restartRunBtn.textContent=failed?"免费救援，继续本题":"买氧气罐（"+CONFIG.oxygenCanCost+" 多多钱）";
+  el.restartRunBtn.disabled=!failed && !canBuy;
+  el.askParentOxygenBtn.style.display=failed || canBuy?"none":"";
+}
 function showGameOver(sound=false){
   clearTimer();hideAllOverlays();setAnswerDisabled(true);
   el.stage.classList.add("oxygenEmpty");
-  const canBuy=state.base.coins>=CONFIG.oxygenCanCost;
-  el.gameOverStats.textContent="现有 "+state.base.coins+" 多多钱。已输入的内容和学习进度都保留。";
-  el.restartRunBtn.textContent="买氧气罐（"+CONFIG.oxygenCanCost+" 多多钱）";
-  el.restartRunBtn.disabled=!canBuy;
-  el.askParentOxygenBtn.style.display=canBuy?"none":"";
-  el.gameOverOverlay.style.display="flex";renderOxygen();renderParentOxygen();
+  el.gameOverOverlay.style.display="flex";refreshHeaderStats();renderOxygen();renderParentOxygen();
   if(sound)playOxygenAlert();
 }
 function continueWithOxygen(){
+  isPaused=false;autoPaused=false;
   el.stage.classList.remove("oxygenEmpty");el.gameOverOverlay.style.display="none";
   renderRound();refreshHeaderStats();renderParentOxygen();
 }
 el.restartRunBtn.addEventListener("click",()=>{
+  if(dayNeedsUpdate()){checkDailySession();return;}
+  if(dayCheckPromise)return;
+  if(RunRules.rescue(state)){saveState();continueWithOxygen();return;}
   if(!buyQuestionOxygen())return;
   continueWithOxygen();
   try{playCoinJingle(1);}catch(e){console.warn("补给提示音暂不可用",e);}
 });
 el.askParentOxygenBtn.addEventListener("click",openParentSettings);
 function renderParentOxygen(){
-  const needed=!!state.session?.current && isOutOfOxygen() && state.base.coins<CONFIG.oxygenCanCost;
+  const needed=!!state.session?.current && isOutOfOxygen() && !RunRules.info(state).failed && RunRules.available(state)<CONFIG.oxygenCanCost;
   el.parentOxygenSection.style.display=needed?"":"none";
 }
 el.parentOxygenBtn.addEventListener("click",()=>{
+  if(dayNeedsUpdate()){checkDailySession();return;}
+  if(dayCheckPromise || RunRules.info(state).failed)return;
   if(!confirm("请家长确认：余额不足，为当前题补一罐氧气？这不会增加或扣除多多钱。"))return;
   if(!parentSupplyOxygen())return;
   el.parentOverlay.classList.remove("show");continueWithOxygen();
@@ -519,15 +573,15 @@ document.addEventListener("keydown", (e)=>{
 el.answerInput.addEventListener("keydown", (e)=>{
   if(e.key !== "Enter") return;
   if(awaitingHarvest) return;
-  const v = el.answerInput.value;
-  el.answerInput.value = "";
-  submitAnswer(v, false);
+  // 这次回车只提交答案。若刚好成熟，不能再冒泡到页面的收获快捷键。
+  e.preventDefault?.();e.stopPropagation?.();
+  submitAnswer(el.answerInput.value,false);
 });
 
 /* 鼠标操作与键盘提交共用同一个答题入口。 */
 document.getElementById("submitBtn").addEventListener("click",()=>{
   if(awaitingHarvest){collectHarvest();return;}
-  const value=el.answerInput.value;el.answerInput.value="";submitAnswer(value,false);
+  submitAnswer(el.answerInput.value,false);
 });
 document.getElementById("replayBtn").addEventListener("click",()=>{
   if(!state.session?.current || el.answerInput.disabled)return;
@@ -585,6 +639,7 @@ function showSummary(){
 // 队列空了就走这里：大庆祝一天只放一次（s.summarized 把着），
 // 之后再打开、或者加练完，落到安静的「还想再来点吗」休息态
 function finishOrRest(){
+  if(RunRules.finish(state))saveState();
   if(!state.session.summarized) showSummary();
   else renderDoneState();
 }
@@ -610,6 +665,7 @@ el.startBtn.addEventListener("click", ()=>{
   state.session.started = true;
   saveState();
   el.startScreen.style.display = "none";
+  if(Greenhouse.checkWeather())return;
   const next = pickNextTask(state.session);
   if(next) startTask(next); else finishOrRest();
 });
@@ -620,6 +676,8 @@ el.closeSummaryBtn.addEventListener("click", ()=>{
 // 按钮上的数字跟着 CONFIG 走，别写死 —— 改了配置按钮还骗人就尴尬了
 el.extendBtn.textContent = `再练 ${CONFIG.extendCount} 个词`;
 el.extendBtn.addEventListener("click", ()=>{
+  if(dayNeedsUpdate()){checkDailySession();return;}
+  if(dayCheckPromise || state.session.current || pendingHarvest())return;
   if(!extendSession(CONFIG.extendCount)){
     alert("词库里能练的词都练过啦，让家长在设置里批量导入几个新词吧！");
     return;
@@ -719,7 +777,7 @@ let selectedSeedId=null,farmBusy=false,farmFeedback=null,farmActiveSeedId=null;
 let shopVisitId=null,shopOpening=false,shopClosing=false,shopClock=null,shopHeartbeatBusy=false,shopStopAt=null;
 const SHOP_CLOSE_KEY="planet_shop_close_v1";
 const seedNode=id=>document.getElementById(id);
-function seedModalOpen(){return seedNode("seedShopOverlay").classList.contains("show") || seedNode("seedResultOverlay").classList.contains("show");}
+function seedModalOpen(){return Greenhouse.isOpen() || seedNode("seedShopOverlay").classList.contains("show") || seedNode("seedResultOverlay").classList.contains("show");}
 function shopFamily(){return typeof CloudSync!=="undefined" && CloudSync.getPasscode()?CloudSync.documentId(CloudSync.getPasscode()):"local";}
 function shopAccess(){const info=ShopTime.info(state);return !shopOpening && !shopClosing && info.live && info.active.id===shopVisitId;}
 function renderShopClock(){
@@ -761,7 +819,7 @@ function renderSeedShop(){
   grid.hidden=!allowed;seedNode("seedHarvestHistory").hidden=!allowed;
   seedNode("closeSeedShopBtn").disabled=farmBusy || shopOpening || shopClosing;
   if(!allowed){seedNode("seedPlantSection").hidden=true;seedNode("seedPlotChoices").innerHTML="";return;}
-  seedNode("seedWallet").textContent="可用多多钱 "+state.base.coins;
+  seedNode("seedWallet").textContent="可用多多钱 "+RunRules.available(state);
   for(const seed of catalog.items){
     const card=document.createElement("article");card.className="seedShopCard";
     const art=seedImage(seed.id),name=document.createElement("h3");name.textContent=seed.name;
@@ -771,9 +829,9 @@ function renderSeedShop(){
     info.textContent="收获可得 "+Math.min(...payouts)+"～"+Math.max(...payouts)+" 多多钱。"+(story?.wish||"");
     const cost=Farm.quote(state,seed.id);
     const buy=document.createElement("button");buy.className="marioBtn small";buy.textContent=cost.prepaid?(cost.total?"种植已购种子 · "+cost.total:"种植已购种子"):"购买并种植 · "+cost.total;
-    buy.disabled=farmBusy || !catalog.purchaseEnabled || state.base.coins<cost.total;
+    buy.disabled=farmBusy || !catalog.purchaseEnabled || RunRules.available(state)<cost.total;
     if(!catalog.purchaseEnabled)buy.textContent="暂未开放";
-    else if(state.base.coins<cost.total)buy.textContent="还差 "+(cost.total-state.base.coins)+" 多多钱";
+    else if(RunRules.available(state)<cost.total)buy.textContent="还差 "+(cost.total-RunRules.available(state))+" 多多钱";
     else if(farmBusy && farmActiveSeedId===seed.id)buy.textContent="正在保存…";
     buy.addEventListener("click",()=>{selectedSeedId=seed.id;renderSeedShop();seedNode("seedPlantTitle").scrollIntoView?.({block:"nearest",behavior:"smooth"});});
     const actions=document.createElement("div");actions.className="rowBtns";actions.appendChild(buy);
@@ -794,7 +852,7 @@ function renderSeedShop(){
     (state.session?.plan||[]).forEach((id,index)=>{
       const word=state.wordBank[id],planted=state.farm?.plants?.[id];
       if(!practiceEnabled(word) || word.progress>=2 || (planted && !planted.harvested))return;
-      eligible++;const button=document.createElement("button");button.className="smallBtn";button.textContent=String(index+1).padStart(2,"0")+"号花盆 · "+cost.total+" 多多钱";button.disabled=farmBusy || state.base.coins<cost.total;
+      eligible++;const button=document.createElement("button");button.className="smallBtn";button.textContent=String(index+1).padStart(2,"0")+"号花盆 · "+cost.total+" 多多钱";button.disabled=farmBusy || RunRules.available(state)<cost.total;
       button.addEventListener("click",()=>performSeedAction({type:"plant",wordId:id,seedId:selected.id}));choices.appendChild(button);
     });
     if(!eligible){const text=document.createElement("p");text.textContent="今天没有可种的花盆，还未扣钱。可以继续练习增加新田。";choices.appendChild(text);}
@@ -893,6 +951,8 @@ seedNode("closeSeedResultBtn").addEventListener("click",()=>{
 
 let changingFamily=false;
 function openParentSettings(){
+  document.getElementById("ghAidResult").textContent="";
+  Greenhouse.parent();
   pauseForModal();
   renderSeedCatalog();
   renderParentTable();
@@ -947,11 +1007,12 @@ function refreshFromFamilyCloud(){
   const s=state.session;
   if(!s){safeInit();}
   else if(s.current && isOutOfOxygen()){showGameOver();}
-  else if(pendingHarvest()){armHarvest(pendingHarvest().wordId);}
   else if(s.current){renderRound(true);}
+  else if(pendingHarvest()){armHarvest(pendingHarvest().wordId);}
   else{showStartScreen();el.startBtn.textContent=s.started?"继续学习":"开始学习";}
   renderOxygen();renderFarmStrip();renderSidebar();refreshHeaderStats();
   renderParentTable();renderLtmBox();renderSeedCatalog();
+  Greenhouse.remote();
   if(shopOpen){renderSeedShop();pauseForModal();if(!shopOpening && !shopAccess())closeSeedShop("采购窗口已在其他设备打开或已结束。",false);}
   if(parentOpen){pauseForModal();el.parentOverlay.classList.add("show");}
 }
@@ -1167,8 +1228,13 @@ function renderParentTable(){
 }
 
 el.resetTodayBtn.addEventListener("click", ()=>{
+  if(dayNeedsUpdate()){checkDailySession();return;}
+  if(dayCheckPromise)return;
+  if(isOutOfOxygen()){alert("请先完成补氧或救援，再重置今日任务。");return;}
   if(!confirm("确定要重置今天的任务吗？（保留星级、当天首测和错误记录，不会同日重复加星）")) return;
+  const previousRun=state.session.run;
   state.session = buildDailySession();
+  if(previousRun)state.session.run=previousRun;
   saveState();
   clearTimer();
   el.parentOverlay.classList.remove("show");
@@ -1252,7 +1318,7 @@ function init(){
   renderFarmStrip();
   renderSidebar();
   const s = state.session;
-  if(pendingHarvest()){
+  if(!s.current && pendingHarvest()){
     armHarvest(pendingHarvest().wordId);
   }else if(!s.started){
     showStartScreen();

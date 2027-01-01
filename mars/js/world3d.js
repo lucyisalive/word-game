@@ -78,12 +78,14 @@ const World = (function(){
       setTimeout(()=>{if(plot.animation!==stamp)return;plot.node.classList.remove("growing");if(previous && previous.parentNode===plot.growth)previous.remove();},1500);
     }
     const w=words[i];
-    plot.node.setAttribute("aria-label",`种植床 ${i+1}${w?.meaning?"，"+w.meaning:""}，${NAMES[level]}`);
+    const issue=levelOfDamage(w,status);plot.node.dataset.condition=issue;
+    plot.node.setAttribute("aria-label",`种植床 ${i+1}${w?.meaning?"，"+w.meaning:""}，${NAMES[level]}${issue?(issue==="peck"?"，啄伤":"，枯萎"):""}`);
     if(old===status && !animate)plot.node.classList.remove("growing");
   }
   function setWords(list){
     words=Array.isArray(list)?list:[];
   }
+  function levelOfDamage(word,status){return status!=="empty" && word?.issue || "";}
   function syncPlots(statuses, options={}){
     if(!ready) return;
     const count=Math.max(15,statuses.length), rows=Math.ceil(count/5);
@@ -96,9 +98,11 @@ const World = (function(){
     plots.forEach((p,i)=>{
       const status=statuses[i]||"empty";
       p.node.classList.toggle("unassigned",i>=statuses.length);
+      const issue=levelOfDamage(words[i],status);
+      p.node.dataset.condition=issue;
       if(options.animatedIndex!==i && (p.status!==status || p.seedId!==(words[i]?.seedId||null) || !p.node.getAttribute("aria-label")))paint(i,status);
       const level=STAGES[status]||0;
-      p.node.setAttribute("aria-label",`种植床 ${i+1}${words[i]?.meaning?"，"+words[i].meaning:""}，${NAMES[level]}`);
+      p.node.setAttribute("aria-label",`种植床 ${i+1}${words[i]?.meaning?"，"+words[i].meaning:""}，${NAMES[level]}${issue?(issue==="peck"?"，啄伤":"，枯萎"):""}`);
     });
   }
   function grow(i,stage="ripe"){if(ready)paint(i,stage,true);}

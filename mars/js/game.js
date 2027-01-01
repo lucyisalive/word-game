@@ -3,7 +3,7 @@
    game.js —— 游戏层：氧气、多多钱、植物显示与词库导入
 
    ⚠️ 红线：这一层的任何输赢，都不能影响单词的掌握进度。
-      氧气耗尽只暂停当前题，补给后原题继续。
+      缺氧只影响本关收入，补给或救援后原题继续。
       该送实验室还是送实验室 —— 那是 core.js 管的事，这里绝不插手。
    ============================================================================ */
 
@@ -35,16 +35,18 @@ function isOutOfOxygen(){
 }
 function buyQuestionOxygen(){
   const t=state.session?.current;
-  if(!t || !isOutOfOxygen() || state.base.coins<CONFIG.oxygenCanCost)return false;
+  if(!t || !isOutOfOxygen() || RunRules.info(state).failed || RunRules.available(state)<CONFIG.oxygenCanCost)return false;
   const draft=t.oxygenDraft;
   state.base.coins-=CONFIG.oxygenCanCost;
+  RunRules.start(state).waiting=false;
   resetQuestionOxygen(t);t.oxygenDraft=draft;t.oxygenRefills=(t.oxygenRefills||0)+1;
   saveState();return true;
 }
 function parentSupplyOxygen(){
   const t=state.session?.current;
-  if(!t || !isOutOfOxygen() || state.base.coins>=CONFIG.oxygenCanCost)return false;
+  if(!t || !isOutOfOxygen() || RunRules.info(state).failed || RunRules.available(state)>=CONFIG.oxygenCanCost)return false;
   const draft=t.oxygenDraft;
+  RunRules.start(state).waiting=false;
   resetQuestionOxygen(t);t.oxygenDraft=draft;t.parentOxygenRefills=(t.parentOxygenRefills||0)+1;
   saveState();return true;
 }
@@ -298,7 +300,7 @@ function migrateFromLegacy(legacy){
     const active=sameDay && (previous.started || previous.current || previous.log.length || previous.sequence.length);
     const available=id=>practiceEnabled(state.wordBank[id]) && state.wordBank[id].progress<3 && !state.wordBank[id].needsExplanation;
     if(!active){
-      if(sameDay){for(const field of [])fresh[field]=previous[field];}
+      if(sameDay && previous.run)fresh.run=previous.run;
       state.session=fresh;
     }else{
       const s=previous,completed=new Set([...s.sequence,...s.log.map(l=>l.wordId)]);

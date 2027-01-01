@@ -524,7 +524,10 @@ function recordWrong(id,streak,answer,expected,offset){
 function isInnatelyKnown(w){return !(w.wrongTotal||0) && !w.legacyPartialProgress && !w.legacyErrorHistoryUnknown;}
 function addSessionResult(id,result){
   const s=state.session;s.sequence.push(id);
-  if(!s.log.some(l=>l.wordId===id && ["passed","practiced","needsExplanation"].includes(l.result)) && ["passed","practiced","needsExplanation"].includes(result)) s.doneCount++;
+  if(!s.log.some(l=>l.wordId===id && ["passed","practiced","needsExplanation"].includes(l.result)) && ["passed","practiced","needsExplanation"].includes(result)){
+    s.doneCount++;
+    Habitat.step(state);
+  }
   s.log.push({wordId:id,result});
 }
 function completeFirstTestPass(id){
@@ -544,6 +547,7 @@ function completeFirstTestPass(id){
       const outcome=reward.seed.outcomes.find(row=>(weight+=row.weight)>=reward.roll);
       reward.coins=outcome.payout+(reward.deposit||0)-(outcome.repairCost||0);
     }
+    RunRules.markHarvest(state,reward);
     state.harvestRewards.push(reward);
     // 矿石机制已退场；保留历史错法与既有奖励记录，不再发放矿石。
   }
@@ -561,8 +565,10 @@ function completeLtmFail(id){const w=state.wordBank[id];w.progress=0;w.failedDat
 function pendingHarvest(){return (state.harvestRewards||[]).find(r=>!r.claimed)||null;}
 function claimHarvest(key){
   const reward=(state.harvestRewards||[]).find(r=>r.key===key);
-  if(!reward || reward.claimed) return 0;
-  reward.claimed=true;state.base.coins+=reward.coins;saveState();return reward.coins;
+  if(!reward || reward.claimed || reward.seed || Habitat.issue(state,reward.wordId)) return 0;
+  reward.claimed=true;
+  RunRules.creditHarvest(state,reward,reward.coins);
+  saveState();return reward.coins;
 }
 
 /* 每个家庭每日采购八分钟。一次只保留一个活动窗口，短租约防止崩溃后继续计时。 */
@@ -639,6 +645,7 @@ const Farm = (()=>{
   function apply(data,command){
     const fail=message=>({ok:false,message});
     if(command.type==="dailyRollover")return {ok:true,changed:advancePracticeDay(data)};
+    if(command.type==="habitat")return Habitat.apply(data,command);
     if(["shopOpen","shopHeartbeat","shopClose"].includes(command.type))return ShopTime.apply(data,command);
     const catalog=SeedCatalog.current(data);
     if(!catalog.purchaseEnabled && command.type!=="harvest")return fail("种子商店暂未开放");
@@ -653,7 +660,8 @@ const Farm = (()=>{
       if(!practiceEnabled(word) || !data.session?.plan.includes(command.wordId) || word.progress>=2)return fail("请选择今天尚未出苗的花盆");
       if(farm.plants[command.wordId] && !farm.plants[command.wordId].harvested)return fail("这个花盆已经种过了");
       const cost=quote(data,seed.id),deposit=cost.deposit;
-      if(data.base.coins<cost.total)return fail("多多钱不足，还差 "+(cost.total-data.base.coins)+(deposit?"（含60修盆备用金）":""));
+      const available=RunRules.available(data);
+      if(available<cost.total)return fail("多多钱不足，还差 "+(cost.total-available)+(deposit?"（含60修盆备用金）":""));
       data.base.coins-=cost.total;
       if(cost.prepaid){
         farm.inventory[seed.id]--;
@@ -668,6 +676,7 @@ const Farm = (()=>{
       const reward=(data.harvestRewards||[]).find(row=>row.key===command.key);
       if(!reward)return fail("没有待收获的作物");
       if(reward.claimed)return {...(reward.result||{ok:true,credit:reward.coins}),repeated:true};
+      if(Habitat.issue(data,reward.wordId))return fail("请先去温室救活植物。");
       let outcome={label:"收获",payout:reward.coins,repairCost:0},face=null;
       if(reward.seed){
         face=reward.roll??command.roll;
@@ -681,7 +690,9 @@ const Farm = (()=>{
       if(!Number.isSafeInteger(credit)||credit<0)return fail("收获金额有误，已保留作物");
       result={ok:true,label:outcome.label,payout:outcome.payout,refund,repairCost,credit,roll:face,
         seedId:reward.seed?.id||null,seedName:reward.seed?.name||"基础作物"};
-      reward.claimed=true;reward.result=copy(result);reward.claimedAt=Date.now();data.base.coins+=credit;
+      reward.claimed=true;reward.result=copy(result);reward.claimedAt=Date.now();
+      data.base.coins+=refund;
+      RunRules.creditHarvest(data,reward,outcome.payout);
       if(reward.seed && farm.plants[reward.wordId]?.cycle===Number(reward.key.split(":").at(-1)))farm.plants[reward.wordId].harvested=true;
     }else return fail("未知操作");
     if(command.opId){farm.receipts.push({id:command.opId,result:copy(result)});farm.receipts=farm.receipts.slice(-100);}

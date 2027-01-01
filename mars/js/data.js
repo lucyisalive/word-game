@@ -13,7 +13,7 @@ const CONFIG = {
 
   /* ---------- 氧气：每次出题按需填写的字母计时 ---------- */
   secsPerLetter: 3,
-  oxygenCanCost: 1,       // 多多钱；试用价，余额不足交由家长补给
+  oxygenCanCost: 10,      // 前两次缺氧可买罐，可用余额不足由家长确认补给
   oxygenLowSeconds: 5,
 
   /* ---------- 🪙 经济 ---------- */
