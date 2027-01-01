@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>移民多多星</title>
-<link rel="stylesheet" href="style.css?v=harvest-20270101-1">
+<link rel="stylesheet" href="style.css?v=sync-review-20270101-1">
 </head>
 <body>
 
@@ -150,12 +150,15 @@
     <section class="parentSection">
       <h3>☁ 家庭码同步</h3>
       <p class="subtle" id="familySyncStatus" role="status">输入同一个家庭码，可在不同设备继续学习。</p>
+      <p id="familyComparison" class="subtle" style="white-space:pre-line;display:none"></p>
       <div class="rowBtns familySyncRow">
         <label class="srOnly" for="familyCodeInput">家庭码</label>
-        <input id="familyCodeInput" type="password" autocomplete="off" placeholder="首次输入，连接后自动记住">
-        <button class="marioBtn small" id="connectFamilyBtn">连接家庭码</button>
+        <input id="familyCodeInput" type="password" disabled style="display:none" autocomplete="off" placeholder="首次输入，连接后自动记住">
+        <button class="marioBtn small" id="connectFamilyBtn" style="display:none">连接家庭码</button>
         <button class="smallBtn" id="syncNowBtn">立即同步</button>
-        <button class="smallBtn" id="useCloudRecordBtn" style="display:none;">使用云端记录（本机已备份）</button>
+        <button class="smallBtn" id="changeFamilyBtn" style="display:none">更换家庭码</button>
+        <button class="smallBtn" id="exportConflictBtn" style="display:none">导出本机进度</button>
+        <button class="smallBtn" id="useCloudRecordBtn" style="display:none">备份本机并使用云端进度</button>
       </div>
     </section>
 
@@ -235,6 +238,6 @@
 </div>
 
 <!-- 通过顶层启动器打开；直接打开文件时只提示正确启动方式。 -->
-<script src="boot.js?v=harvest-20270101-1"></script>
+<script src="boot.js?v=sync-review-20270101-1"></script>
 </body>
 </html>

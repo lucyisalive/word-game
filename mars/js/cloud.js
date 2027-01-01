@@ -14,12 +14,13 @@ const CloudSync = (()=>{
   const BACKUP_KEY=STORAGE_KEY+"_cloud_backup_history";
   const sessionId=Date.now().toString(36)+Math.random().toString(36).slice(2);
   const SDK_ROOT="https://www.gstatic.com/firebasejs/10.13.0/";
-  const CLIENT_VERSION="harvest-20270101-1";
+  const CLIENT_VERSION="sync-review-20270101-1";
   let db=null,ref=null,unsubscribe=null,sdkPromise=null;
   let ready=false,applying=false,busy=false,generation=0,revision=0,dirty=false,change=0,saveTimer=null;
   let remoteQueue=Promise.resolve(),archiveReady=false;
   let uploadPromise=null,farmPromise=null;
   let connectPromise=null,connectingPass="",rememberedPass="",deviceDbPromise=null,deviceSaveQueue=Promise.resolve();
+  let baseline=null;
   let remoteHandler=null,statusHandler=null,status={phase:"local",text:"尚未连接家庭码，进度保存在本机。",connected:false};
   const clone=value=>JSON.parse(JSON.stringify(value));
   function getPasscode(){try{return localStorage.getItem(PASSCODE_KEY)||rememberedPass;}catch{return rememberedPass;}}
@@ -27,7 +28,8 @@ const CloudSync = (()=>{
   function writeMeta(){if(ref){
     const meta={docId:ref.id,revision,dirty};localStorage.setItem(META_KEY,JSON.stringify(meta));
     const passcode=getPasscode();
-    if(passcode && documentId(passcode)===ref.id)rememberDevice({id:"family",passcode,meta,localUpdatedAt:state?.updatedAt??null});
+    if(passcode && documentId(passcode)===ref.id)rememberDevice({id:"family",passcode,meta,localUpdatedAt:state?.updatedAt??null,
+      baseline:baseline?.docId===ref.id && baseline.revision===revision?baseline:null});
   }}
   function deviceDb(){
     if(!window.indexedDB)return Promise.reject(new Error("device-settings-unavailable"));
@@ -61,6 +63,8 @@ const CloudSync = (()=>{
         try{localStorage.setItem(PASSCODE_KEY,rememberedPass);}catch(error){}
       }
       const pass=getPasscode();
+      const base=record?.baseline;
+      if(!ref && pass && base?.docId===documentId(pass) && base.revision===record.meta?.revision && typeof base.raw==="string")baseline=base;
       if(pass && record?.passcode===pass && record.meta?.docId===documentId(pass) && !readMeta().docId && localStorage.getItem(STORAGE_KEY) && hasLocalWork(state)){
         // 主存档比记住的连接记录更新时，一律当作未同步，不能被云端覆盖。
         const meta={...record.meta,dirty:!!record.meta.dirty || (state?.updatedAt??null)!==record.localUpdatedAt};
@@ -68,7 +72,7 @@ const CloudSync = (()=>{
       }
     }catch(error){} // 仍可使用原localStorage记录；设备备份失败不清除已连接家庭码。
   }
-  function emit(phase,text){status={phase,text,connected:!!ref};if(statusHandler)statusHandler({...status});}
+  function emit(phase,text,review=null){status={phase,text,connected:!!ref,review};if(statusHandler)statusHandler({...status});}
   function passcodeToDocId(passcode){
     let hash=0xcbf29ce484222325n;
     for(const letter of "wdg:"+passcode.trim()){
@@ -179,17 +183,50 @@ const CloudSync = (()=>{
   function hasLocalWork(data){
     return (data.base?.coins||0)>0 || (data.session?.log||[]).length>0 || !!data.session?.current?.oxygenDraft || Object.values(data.wordBank||{}).some(w=>w.source==="custom" || w.progress>0 || w.lastPracticed || w.firstTestDate || w.wrongTotal>0);
   }
+  // 只忽略存档最外层写入时间。逐字段比较，保留草稿、错题、余额、采购和队列顺序。
+  function sameProgress(a,b,root=true){
+    if(a===b)return true;
+    if(!a || !b || typeof a!=="object" || typeof b!=="object" || Array.isArray(a)!==Array.isArray(b))return false;
+    const keys=value=>Object.keys(value).filter(k=>!root || k!=="updatedAt");
+    const names=keys(a);
+    return names.length===keys(b).length && names.every(k=>Object.prototype.hasOwnProperty.call(b,k) && sameProgress(a[k],b[k],false));
+  }
+  function rememberBase(snapshot){
+    // 固定一份，随设备连接记录覆盖，不写入云端或本机主存档。
+    baseline={docId:ref.id,revision,raw:JSON.stringify(snapshot)};
+  }
+  function safeToRefresh(data){
+    if(!valid(data?.state) || !Number.isSafeInteger(data.revision) || data.revision<revision)return false;
+    if(sameProgress(state,data.state))return true;
+    if(!baseline || baseline.docId!==ref?.id || baseline.revision!==revision)return false;
+    try{
+      const base=JSON.parse(baseline.raw);
+      if(!valid(base))return false;
+      if(sameProgress(state,base))return true;
+      // 离线时只自动换了天。用上次同步结果重建，连当天任务和历史都必须完全相同。
+      const day=state.session?.date;
+      return !!day && day<=todayStr() && advancePracticeDay(base,day) && sameProgress(state,base);
+    }catch{return false;}
+  }
+  function progressText(s){
+    const task=s.session;
+    return (task?task.date+" 完成 "+task.doneCount+"/"+task.totalWords:"暂无任务")+"，词库 "+Object.values(s.wordBank).filter(practiceEnabled).length+"，多多钱 "+s.base.coins;
+  }
+  function reportConflict(data,reason="本机和云端的记录不同。"){
+    const review=valid(data?.state)?{local:progressText(state),cloud:progressText(data.state),remoteRevision:Number(data.revision)||0,serial:change,stamp:generation}:null;
+    emit("conflict",reason+"家庭码已连接，无需重输。"+(review?"请核对下方进度，两边都已保留。":"请点「重新核对」，两边都已保留。"),review);
+  }
   async function adopt(data,notify=true){
     if(!valid(data.state))throw new Error("invalid-cloud-save");
-    const serial=change;
+    const serial=change,stamp=generation;
     await backupLocal("restore");
-    if(change!==serial)throw new Error("local-changed-during-read");
-    const before=state,oldRaw=localStorage.getItem(STORAGE_KEY),oldMeta=localStorage.getItem(META_KEY),oldRevision=revision,oldDirty=dirty;
+    if(change!==serial || stamp!==generation)throw new Error("local-changed-during-read");
+    const before=state,oldRaw=localStorage.getItem(STORAGE_KEY),oldMeta=localStorage.getItem(META_KEY),oldRevision=revision,oldDirty=dirty,oldBase=baseline;
     applying=true;
     try{
       localStorage.setItem(STORAGE_KEY,JSON.stringify(data.state));loadState();
-      revision=Number(data.revision)||0;dirty=false;writeMeta();
-    }catch(error){state=before;revision=oldRevision;dirty=oldDirty;if(oldRaw===null)localStorage.removeItem(STORAGE_KEY);else localStorage.setItem(STORAGE_KEY,oldRaw);if(oldMeta===null)localStorage.removeItem(META_KEY);else localStorage.setItem(META_KEY,oldMeta);throw error;}
+      revision=Number(data.revision)||0;dirty=false;rememberBase(state);writeMeta();
+    }catch(error){state=before;revision=oldRevision;dirty=oldDirty;baseline=oldBase;if(oldRaw===null)localStorage.removeItem(STORAGE_KEY);else localStorage.setItem(STORAGE_KEY,oldRaw);if(oldMeta===null)localStorage.removeItem(META_KEY);else localStorage.setItem(META_KEY,oldMeta);throw error;}
     finally{applying=false;}
     if(notify && remoteHandler)remoteHandler();
   }
@@ -202,7 +239,10 @@ const CloudSync = (()=>{
         const data=snapshot.data(),next=Number(data.revision)||0;
         if(!valid(data.state) || next<=revision)return;
         if(data.writer===sessionId){if(!farmPromise){revision=next;writeMeta();}return;}
-        if(dirty){emit("conflict","另一台设备已有新进度。本机未同步记录仍保留，请先导出备份并核对，再读取云端。");return;}
+        if(dirty && !safeToRefresh(data)){
+          if(status.review?.remoteRevision!==next || status.review.serial!==change)reportConflict(data);
+          return;
+        }
         try{await adopt(data);emit(dirty?"pending":"synced",dirty?"正在同步今天的任务…":"已连接家庭码，进度会自动同步。其他设备输入同一码即可继续。");}
         catch(error){if(error.message==="local-changed-during-read")emit("conflict","读取期间本机有新记录，已保留两边存档，请重新同步。");else failure(error,"读取并保存云端记录");}
       }).catch(error=>failure(error,"接收云端更新"));
@@ -213,6 +253,7 @@ const CloudSync = (()=>{
     if(applying || !ready || !ref)return;
     dirty=true;change++;writeMeta();
     if(status.phase!=="conflict")emit("pending","进度已保存在本机，正在准备同步…");
+    else reportConflict(null,"本机又有新进度。");
     clearTimeout(saveTimer);saveTimer=setTimeout(()=>flush(),600);
   }
   function flush(){
@@ -220,25 +261,38 @@ const CloudSync = (()=>{
     if(!ready || !ref || !dirty || busy || status.phase==="conflict")return Promise.resolve(false);
     uploadPromise=uploadPending().finally(()=>{uploadPromise=null;});return uploadPromise;
   }
+  async function flushOnExit(){
+    // 退出时可能恰好还在上传上一帧。草稿已落盘，若页面仍存活则继续补传。
+    if(uploadPromise)await uploadPromise;
+    if(dirty)return flush();
+  }
   async function uploadPending(){
     busy=true;clearTimeout(saveTimer);
     const target=ref,stamp=generation,serial=change,base=revision,payload=clone(state);
+    let newer=null;
     emit("saving","正在保存到云端…");
     try{
       const next=await db.runTransaction(async tx=>{
         const snapshot=await tx.get(target),data=snapshot.exists?snapshot.data():null;
-        if((Number(data?.revision)||0)!==base)throw new Error("cloud-conflict");
+        if((Number(data?.revision)||0)!==base){newer=data;throw new Error("cloud-conflict");}
         const number=base+1;
         tx.set(target,{game:"duoduo-v3",state:payload,revision:number,updatedAt:Date.now(),writer:sessionId,clientVersion:CLIENT_VERSION});
         return number;
       });
       if(stamp!==generation)return false;
-      revision=next;if(change===serial)dirty=false;writeMeta();
+      revision=next;rememberBase(payload);if(change===serial)dirty=false;writeMeta();
       emit(dirty?"pending":"synced",dirty?"本机又有新进度，正在继续同步…":"已保存到云端，换设备输入同一家庭码即可继续。");
       return true;
     }catch(error){
       if(stamp===generation){
-        if(error.message==="cloud-conflict")emit("conflict","另一台设备已有新进度。本机未同步的记录已保留，点“读取云端进度”继续。");
+        if(error.message==="cloud-conflict"){
+          if(!dirty && revision>=Number(newer?.revision))return true;
+          if(safeToRefresh(newer)){
+            try{await adopt(newer);emit("synced","已核对并同步最新进度。");return true;}
+            catch(readError){if(readError.message!=="local-changed-during-read"){failure(readError,"核对进度");return false;}}
+          }
+          reportConflict(newer);
+        }
         else failure(error,"上传学习记录");
       }
       return false;
@@ -302,14 +356,26 @@ const CloudSync = (()=>{
     connectPromise=connectFamily(pass,options).finally(()=>{connectPromise=null;connectingPass="";});
     return connectPromise;
   }
-  async function connectFamily(input,{startup=false,allowReplace=false}={}){
+  async function connectFamily(input,{startup=false,allowReplace=false,confirmNew=false}={}){
     const pass=String(input||"").trim();if(!pass){emit("local","请先输入原来的家庭码。");return false;}
     if(busy){emit("saving","正在保存当前进度，请稍候再连接。");return false;}
     const targetId=documentId(pass),cached=readMeta();
-    const previous={ref,ready,revision,dirty,pass:getPasscode()};
+    const previous={ref,ready,revision,dirty,pass:getPasscode(),baseline};
+    // 标签页共用本机存储。已连接的页面有自己的未上传记录，以本页所读的版本为准。
+    const samePage=previous.ref?.id===targetId;
+    const pending=samePage?previous.dirty:cached.docId===targetId && cached.dirty && hasLocalWork(state);
+    const pendingRevision=samePage?previous.revision:Number(cached.revision)||0;
+    const serial=change;
     let provisionalBefore=null;
     clearTimeout(saveTimer);
-    if(ref && dirty && previous.pass!==pass){await flush();if(dirty)return false;previous.revision=revision;previous.dirty=dirty;}
+    if(ref && dirty && !samePage){
+      await flush();
+      if(dirty){
+        emit(status.phase,"本机记录尚未同步，暂时不能更换家庭码。"+(status.phase==="conflict"?"请先核对两边进度。":"请先用原家庭码同步。"),status.review);
+        return false;
+      }
+      previous.revision=revision;previous.dirty=dirty;previous.baseline=baseline;
+    }
     emit("connecting","正在读取家庭存档…");
     try{
       await preserveExistingBackups();
@@ -318,6 +384,7 @@ const CloudSync = (()=>{
       const snapshot=await timeout(target.get({source:"server"}));
       let data=snapshot.exists?snapshot.data():null;
       if(data && !valid(data.state))throw new Error("invalid-cloud-save");
+      if(serial!==change)throw new Error("local-changed-during-read");
       // 首次绑定时，本机已经学过或录过词，必须先核对；不能直接用云端盖掉。
       if(data && !allowReplace && !previous.pass && cached.docId!==targetId && hasLocalWork(state)){
         await backupLocal("connect");
@@ -327,6 +394,9 @@ const CloudSync = (()=>{
       if(!data){
         // 沿用同一家庭码时，可以从旧版云存档自动承接学习记录。
         const legacy=await timeout(db.collection("families").doc(passcodeToDocId(pass)).get({source:"server"}));
+        if(confirmNew && !legacy.exists && !confirm("没有找到这个家庭码。要建立一个新家庭吗？如果要继续原进度，请取消并核对家庭码。")){
+          emit(previous.ref?"synced":"local","已取消创建新家庭，原进度未变。");return false;
+        }
         await backupLocal("connect");
         provisionalBefore=state;
         if(previous.pass && previous.pass!==pass)state=freshFamilyState();
@@ -343,42 +413,61 @@ const CloudSync = (()=>{
         if(!valid(data.state))throw new Error("invalid-cloud-save");
       }
       await backupLocal("connect");
+      if(serial!==change)throw new Error("local-changed-during-read");
       generation++;if(unsubscribe){unsubscribe();unsubscribe=null;}clearTimeout(saveTimer);
       ref=target;ready=true;
-      const preservePending=!allowReplace && cached.docId===targetId && cached.dirty && hasLocalWork(state);
-      if(preservePending){
-        revision=Number(cached.revision)||0;dirty=true;
-        if((Number(data.revision)||0)!==revision)emit("conflict","另一台设备已有新进度。本机离线记录已保留，点“读取云端进度”继续。");
+      if(!allowReplace && pending){
+        revision=pendingRevision;dirty=true;
+        if(safeToRefresh(data))await adopt(data,!startup);
+        else if((Number(data.revision)||0)!==revision)reportConflict(data,startup?undefined:"已重新核对，两边仍有不同。");
       }else await adopt(data,!startup);
       localStorage.setItem(PASSCODE_KEY,pass);rememberedPass=pass;writeMeta();await deviceSaveQueue;listen();
       if(status.phase!=="conflict"){
-        emit(dirty?"pending":"synced",dirty?"正在同步本机离线时的进度…":"已连接家庭码，进度会自动同步。其他设备输入同一码即可继续。");
+        emit(dirty?"pending":"synced",dirty?"正在同步本机离线时的进度…":"已连接家庭码，进度会自动同步。");
         if(dirty)await flush();
       }
       return true;
     }catch(error){
       if(provisionalBefore){state=provisionalBefore;localStorage.setItem(STORAGE_KEY,JSON.stringify(state));}
-      ref=previous.ref;ready=previous.ready;revision=previous.revision;dirty=previous.dirty;
-      if(startup && db && cached.docId===targetId){ref=db.collection("families").doc(targetId);ready=true;revision=Number(cached.revision)||0;dirty=!!cached.dirty;listen();}
-      if(error.message==="invalid-cloud-save")emit("error","云端记录格式不符，已保留本机进度，请核对家庭码。");
+      ref=previous.ref;ready=previous.ready;revision=previous.revision;dirty=previous.dirty || serial!==change;baseline=previous.baseline;
+      if(startup && db && (samePage || cached.docId===targetId)){
+        ref=db.collection("families").doc(targetId);ready=true;revision=pendingRevision;
+        dirty=dirty || !!pending;
+        if(serial!==change)writeMeta();
+        listen();
+      }
+      if(error.message==="local-changed-during-read" && ref)reportConflict(null,"读取时本机有新记录。");
+      else if(error.message==="invalid-cloud-save")emit("error","云端记录格式不符，已保留本机进度，请核对家庭码。");
       else failure(error,"连接家庭码");
       return false;
     }
   }
-  async function pull(){
+  async function pull(review=null){
     if(!ref)return connect(getPasscode());
     if(busy)return false;
+    const serial=change,stamp=generation;
     try{
       emit("connecting","正在读取最新进度…");
       const snapshot=await timeout(ref.get({source:"server"}));
       if(!snapshot.exists)throw new Error("missing-cloud-save");
-      if(dirty)await backupLocal("unsynced");
-      await adopt(snapshot.data());emit("synced","已读取云端最新进度。");return true;
+      const data=snapshot.data();
+      if(stamp!==generation)return false;
+      if(serial!==change || (review && (review.serial!==change || review.stamp!==generation || review.remoteRevision!==Number(data.revision)))){
+        reportConflict(data,"进度刚刚有变化，请再核对一次。");return false;
+      }
+      if(!review && dirty && !safeToRefresh(data)){reportConflict(data);return false;}
+      await adopt(data);emit(dirty?"pending":"synced",dirty?"正在同步最新进度…":"已读取云端最新进度。");return true;
     }catch(error){if(error.message==="local-changed-during-read")emit("conflict","读取期间本机有新记录，已保留两边存档，请重新同步。");else failure(error,"读取最新进度");return false;}
+  }
+  async function useReviewedCloud(){
+    if(!ref || status.phase!=="conflict" || !status.review)return false;
+    return pull(status.review);
   }
   async function syncNow(){
     if(!ref)return connect(getPasscode());
-    if(status.phase==="conflict")return pull();
+    if(status.phase==="conflict"){
+      await connect(getPasscode());return status.phase==="synced";
+    }
     if(dirty)return flush();return pull();
   }
   async function start(){
@@ -395,9 +484,8 @@ const CloudSync = (()=>{
   function retry(){if(!getPasscode())return;if(!ref || !ready || ["offline","error"].includes(status.phase))connect(getPasscode(),{startup:true});else if(dirty)flush();}
   if(typeof window.addEventListener==="function"){
     window.addEventListener("online",retry);
-    window.addEventListener("pagehide",()=>{if(dirty)flush();});
   }
-  return {start,connect,saved,flush,syncNow,farmAction,prepareToday,getPasscode,passcodeToDocId,documentId,backupBundle,
+  return {start,connect,saved,flush,flushOnExit,syncNow,useReviewedCloud,farmAction,prepareToday,getPasscode,passcodeToDocId,documentId,backupBundle,
     onStatus(fn){statusHandler=fn;fn({...status});},onRemote(fn){remoteHandler=fn;},settled:()=>remoteQueue,localSaveFailed:error=>failure(error,"保存本机学习记录"),info:()=>({...status,dirty,revision})};
 })();
 

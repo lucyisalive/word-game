@@ -60,6 +60,7 @@ function playQuestionAudio(){
 let isPaused=false,pausedLabelBackup="",pausedHintBackup="",autoPaused=false;
 function pauseGame(persist=true){
   if(isPaused || !state.session?.current || el.answerInput.disabled)return;
+  if(persist)state.session.current.oxygenDraft=el.answerInput.value;
   clearTimer();isPaused=true;setAnswerDisabled(true);
   el.pauseBtn.textContent="▶";el.pauseBtn.title="继续计时";
   pausedLabelBackup=el.roundLabel.textContent;pausedHintBackup=el.hintText.textContent;
@@ -111,7 +112,11 @@ function checkDailySession({wake=false}={}){
 document.addEventListener("visibilitychange",()=>{if(document.hidden){pauseForBackground();stopShopForBackground();}else checkDailySession({wake:true});});
 if(typeof window.addEventListener==="function"){
   window.addEventListener("blur",()=>{pauseForBackground();stopShopForBackground();});
-  window.addEventListener("pagehide",()=>{pauseForBackground();stopShopForBackground();if(!shopClosing && !shopOpening)saveState();});
+  window.addEventListener("pagehide",()=>{
+    // 暂停时已经保存了正在输入的答案。只补传未提交的改动，空闲退出不再制造新进度。
+    pauseForBackground();stopShopForBackground();
+    if(typeof CloudSync!=="undefined")return CloudSync.flushOnExit();
+  });
   window.addEventListener("focus",()=>checkDailySession({wake:true}));
   window.addEventListener("pageshow",()=>checkDailySession({wake:true}));
 }
@@ -886,14 +891,15 @@ seedNode("closeSeedResultBtn").addEventListener("click",()=>{
   if(state.session?.current)renderRound(true);else goNextOrFinish();
 });
 
+let changingFamily=false;
 function openParentSettings(){
   pauseForModal();
   renderSeedCatalog();
   renderParentTable();
   renderLtmBox();
   renderParentOxygen();
+  changingFamily=false;
   if(typeof CloudSync!=="undefined")renderFamilySyncStatus(CloudSync.info());
-  if(typeof CloudSync!=="undefined" && !el.familyCodeInput.value)el.familyCodeInput.value=CloudSync.getPasscode();
   if(!el.customRows.children.length){ addCustomRow(); addCustomRow(); addCustomRow(); }
   renderParentOxygen();el.parentOverlay.classList.add("show");
 }
@@ -906,12 +912,27 @@ function renderFamilySyncStatus(info){
   const labels={synced:"已同步",local:"仅本机",connecting:"连接中",pending:"待同步",saving:"同步中",conflict:"需核对",offline:"未同步",error:"未同步","storage-error":"未同步","unlinked-local":"需核对"};
   badge.textContent=labels[info.phase]||"未同步";badge.title=info.text;badge.dataset.synced=String(info.phase==="synced");
   badge.setAttribute("aria-label","家庭同步状态："+badge.textContent);
-  document.getElementById("useCloudRecordBtn").style.display=info.phase==="unlinked-local"?"":"none";
-  document.getElementById("familySyncStatus").textContent=info.text;
-  document.getElementById("connectFamilyBtn").disabled=["connecting","saving"].includes(info.phase);
-  const sync=document.getElementById("syncNowBtn");
-  sync.disabled=!info.connected || ["connecting","saving"].includes(info.phase);
-  sync.textContent=info.phase==="conflict"?"读取云端进度":"立即同步";
+  const working=["connecting","saving"].includes(info.phase);
+  const linked=info.connected || !!CloudSync.getPasscode(),conflict=info.phase==="conflict";
+  if(conflict)changingFamily=false;
+  const input=!linked || changingFamily,swap=document.getElementById("changeFamilyBtn");
+  // 已连接的设备始终使用内部保存的家庭码，避免浏览器自动填入别的密码。
+  el.familyCodeInput.style.display=el.connectFamilyBtn.style.display=input?"":"none";
+  el.familyCodeInput.disabled=el.connectFamilyBtn.disabled=!input || working;
+  if(!input)el.familyCodeInput.value="";
+  el.connectFamilyBtn.textContent=working?"连接中…":"连接家庭码";
+  swap.style.display=linked && !conflict?"":"none";
+  swap.disabled=working;swap.textContent=changingFamily?"取消更换":"更换家庭码";
+  const comparison=document.getElementById("familyComparison");
+  comparison.style.display=info.review?"":"none";
+  comparison.textContent=info.review?"本机　"+info.review.local+"\n云端　"+info.review.cloud:"";
+  const canChoose=info.phase==="unlinked-local" || (conflict && info.review);
+  document.getElementById("useCloudRecordBtn").style.display=canChoose?"":"none";
+  document.getElementById("exportConflictBtn").style.display=canChoose?"":"none";
+  el.familySyncStatus.textContent=info.text;
+  el.syncNowBtn.style.display=linked && !changingFamily?"":"none";
+  el.syncNowBtn.disabled=working;
+  el.syncNowBtn.textContent=working?"同步中…":conflict?"重新核对":info.phase==="offline" || info.phase==="error"?"重试连接":"立即同步";
 }
 function refreshFromFamilyCloud(){
   if(dayNeedsUpdate()){
@@ -938,21 +959,32 @@ if(typeof CloudSync!=="undefined"){
   CloudSync.onStatus(renderFamilySyncStatus);
   CloudSync.onRemote(refreshFromFamilyCloud);
 }
+document.getElementById("changeFamilyBtn").addEventListener("click",()=>{
+  changingFamily=!changingFamily;el.familyCodeInput.value="";
+  renderFamilySyncStatus(CloudSync.info());
+  if(changingFamily){el.familySyncStatus.textContent="请输入要切换到的家庭码。";el.familyCodeInput.focus();}
+});
+document.getElementById("exportConflictBtn").addEventListener("click",()=>el.exportProgressBtn.click());
+el.familyCodeInput.addEventListener("keydown",event=>{
+  if(event.key==="Enter" && !event.isComposing){event.preventDefault();el.connectFamilyBtn.click();}
+});
 document.getElementById("connectFamilyBtn").addEventListener("click",async()=>{
   if(typeof CloudSync==="undefined")return;
   const field=document.getElementById("familyCodeInput");
+  if(field.disabled)return;
   if(!field.value.trim()){document.getElementById("familySyncStatus").textContent="请输入原来的家庭码。";field.focus();return;}
-  const connected=await CloudSync.connect(field.value);
-  if(connected)field.value="";
+  const connected=await CloudSync.connect(field.value,{confirmNew:true});
+  if(connected){changingFamily=false;field.value="";renderFamilySyncStatus(CloudSync.info());}
 });
 document.getElementById("useCloudRecordBtn").addEventListener("click",async()=>{
-  const field=document.getElementById("familyCodeInput");
-  if(!field.value.trim())return;
-  if(!confirm("请确认已经核对或合并两份进度。继续后将读取云端记录，本机原记录保留在同步备份中。"))return;
-  if(await CloudSync.connect(field.value,{allowReplace:true}))field.value="";
+  const field=el.familyCodeInput,info=CloudSync.info();
+  if(info.phase==="unlinked-local" && !field.value.trim()){el.familySyncStatus.textContent="请先输入家庭码。";field.focus();return;}
+  if(!confirm("要改用云端进度吗？本机未同步的答题、录词和多多钱只保留在本机备份中，不会合并到云端。"))return;
+  if(info.phase==="conflict")await CloudSync.useReviewedCloud();
+  else if(info.phase==="unlinked-local" && await CloudSync.connect(field.value,{allowReplace:true,confirmNew:true}))field.value="";
 });
-document.getElementById("syncNowBtn").addEventListener("click",()=>{
-  if(typeof CloudSync!=="undefined")CloudSync.syncNow();
+document.getElementById("syncNowBtn").addEventListener("click",async()=>{
+  if(typeof CloudSync!=="undefined")await CloudSync.syncNow();
 });
 
 /* ---- 学习备份 ---- */
