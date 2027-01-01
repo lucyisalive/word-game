@@ -58,24 +58,18 @@ function returnCurrentToQueue(){
 function coinsPerHarvest(){ return CONFIG.coinPerHarvest; }
 
 /* ---------------------------------------------------------------------------
-   🌾 农场缩略带：每个词一格，格子的状态从 session.log 推出来
+   🌾 每个词一盆。星级决定生长阶段，本轮收获记录决定成熟植株是否留在盆里。
    --------------------------------------------------------------------------- */
-
-/* 地里长成什么样，跟这个词的**掌握进度**走，不是跟"今天过没过"走。
-
-   ⚠️ 这里原来是错的：只要今天复查通过就直接显示成熟，
-      于是一个要学三天的词，第一天就长成了结满果子的样子 ——
-      孩子完全看不出"我还差两天"。
-
-   现在：
-     progress 1 → 🌱 小苗      （第一天掌握）
-     progress 2 → 🌿 中苗      （第二天掌握）
-     progress 3 → 🌾 成熟可收  （第三天掌握 / 或本来就会一天直达）      */
 function plotStatusFor(wordId){
   const w=state.wordBank[wordId];
+  if(!w || !w.progress)return "empty";
+  if(w.progress===1)return "sown";
+  if(w.progress===2)return "sprout";
+  const key=wordId+":"+w.harvestCycle;
+  if((state.harvestRewards||[]).some(r=>r.key===key && r.claimed))return "empty";
+  // 兼容只保留付费植物收获标记的存档。
   const planted=state.farm?.plants?.[wordId];
-  if(w?.progress>=3 && planted?.harvested && planted.cycle===w.harvestCycle)return "empty";
-  return !w || w.progress===0 ? "empty" : w.progress===1 ? "sown" : w.progress===2 ? "sprout" : "ripe";
+  return planted?.harvested && planted.cycle===w.harvestCycle ? "empty" : "ripe";
 }
 
 // 这个词今天通过之后，是不是长到了「可以收获」的程度

@@ -14,7 +14,7 @@ const CloudSync = (()=>{
   const BACKUP_KEY=STORAGE_KEY+"_cloud_backup_history";
   const sessionId=Date.now().toString(36)+Math.random().toString(36).slice(2);
   const SDK_ROOT="https://www.gstatic.com/firebasejs/10.13.0/";
-  const CLIENT_VERSION="auto-day-20261231-3";
+  const CLIENT_VERSION="harvest-20270101-1";
   let db=null,ref=null,unsubscribe=null,sdkPromise=null;
   let ready=false,applying=false,busy=false,generation=0,revision=0,dirty=false,change=0,saveTimer=null;
   let remoteQueue=Promise.resolve(),archiveReady=false;

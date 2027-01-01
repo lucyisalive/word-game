@@ -144,7 +144,7 @@ function renderOxygen(){
   el.oxygenTank.setAttribute("aria-valuenow",Math.ceil(left/1000));
 }
 
-/* 田地只读取单词星级。动画仅作用于刚刚答对的那个词。 */
+/* 田地读取星级和本轮收获记录。动画仅作用于刚刚答对的那个词。 */
 function renderFarmStrip(anim){
   if(!World.isReady()) return;
   const s=state.session;
