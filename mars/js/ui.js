@@ -930,9 +930,9 @@ function renderFamilySyncStatus(info){
   document.getElementById("useCloudRecordBtn").style.display=canChoose?"":"none";
   document.getElementById("exportConflictBtn").style.display=canChoose?"":"none";
   el.familySyncStatus.textContent=info.text;
-  el.syncNowBtn.style.display=linked && !changingFamily?"":"none";
+  el.syncNowBtn.style.display=(linked || info.phase==="storage-error") && !changingFamily?"":"none";
   el.syncNowBtn.disabled=working;
-  el.syncNowBtn.textContent=working?"同步中…":conflict?"重新核对":info.phase==="offline" || info.phase==="error"?"重试连接":"立即同步";
+  el.syncNowBtn.textContent=working?"同步中…":conflict?"重新核对":info.phase==="storage-error"?"重试保存":info.phase==="offline" || info.phase==="error"?"重试同步":"立即同步";
 }
 function refreshFromFamilyCloud(){
   if(dayNeedsUpdate()){
